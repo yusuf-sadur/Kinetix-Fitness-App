@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import com.kinetix.pulse.ui.DayPlanVsActual
 import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.TodayPlanOutcome
+import com.kinetix.pulse.ui.rememberYskHaptics
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -78,6 +79,7 @@ fun PlanVsActualPanel(
     showJumpToToday: Boolean = false,
     onJumpToToday: (() -> Unit)? = null
 ) {
+    val haptics = rememberYskHaptics()
     val isAchieved = item.outcome == TodayPlanOutcome.ACHIEVED || item.outcome == TodayPlanOutcome.BONUS_ACHIEVED
     val isNegative = item.outcome == TodayPlanOutcome.NOT_ACHIEVED || item.outcome == TodayPlanOutcome.MISSED
 
@@ -154,7 +156,10 @@ fun PlanVsActualPanel(
                     )
                     if (showJumpToToday && onJumpToToday != null) {
                         Surface(
-                            onClick = onJumpToToday,
+                            onClick = {
+                                haptics.tabSelect()
+                                onJumpToToday()
+                            },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))

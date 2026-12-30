@@ -34,6 +34,7 @@ import com.kinetix.pulse.shared.logic.CalorieAndTimerEngine
 import com.kinetix.pulse.shared.model.UnitFormatter
 import com.kinetix.pulse.shared.model.WorkoutMode
 import com.kinetix.pulse.shared.model.WorkoutSummaryPayload
+import com.kinetix.pulse.ui.rememberYskHaptics
 import kotlin.math.roundToInt
 
 @Composable
@@ -41,6 +42,7 @@ fun WorkoutSummaryScreen(
     summary: WorkoutSummaryPayload,
     onDone: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -283,7 +285,10 @@ fun WorkoutSummaryScreen(
         item(key = "done_button") {
             Spacer(modifier = Modifier.height(6.dp))
             Button(
-                onClick = onDone,
+                onClick = {
+                    haptics.confirm()
+                    onDone()
+                },
                 shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()

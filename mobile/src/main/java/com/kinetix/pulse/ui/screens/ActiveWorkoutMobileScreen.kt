@@ -73,6 +73,7 @@ import com.kinetix.pulse.shared.model.WorkoutMode
 import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
 import com.kinetix.pulse.ui.LocalActivePhase
+import com.kinetix.pulse.ui.rememberYskHaptics
 import kotlin.math.roundToInt
 
 @Composable
@@ -88,6 +89,7 @@ fun ActiveWorkoutMobileScreen(
     onFinishWorkout: () -> Unit,
     onDiscardWorkout: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val plan = uiState.activePlan
     val telemetry = uiState.liveTelemetry
     val mode = plan?.mode ?: uiState.selectedMode
@@ -356,7 +358,10 @@ fun ActiveWorkoutMobileScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
-                            onClick = onTogglePause,
+                            onClick = {
+                                haptics.confirm()
+                                onTogglePause()
+                            },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isPaused) Color(0xFF1B7A4B) else Color(0xFFB56E0C),
@@ -379,7 +384,10 @@ fun ActiveWorkoutMobileScreen(
                         }
                         if (activeCompletedSets.isNotEmpty()) {
                             FilledTonalButton(
-                                onClick = onUndoLastSet,
+                                onClick = {
+                                    haptics.destructive()
+                                    onUndoLastSet()
+                                },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
@@ -399,7 +407,10 @@ fun ActiveWorkoutMobileScreen(
                     // Phase Transition Controls
                     if (isTreadmillStage && hasNextAfterTreadmill) {
                         FilledTonalButton(
-                            onClick = onAdvancePhase,
+                            onClick = {
+                                haptics.confirm()
+                                onAdvancePhase()
+                            },
                             shape = CircleShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -412,7 +423,10 @@ fun ActiveWorkoutMobileScreen(
                         }
                     } else if (isTransitionRestStage && nextPhaseName.isNotBlank()) {
                         Button(
-                            onClick = onAdvancePhase,
+                            onClick = {
+                                haptics.confirm()
+                                onAdvancePhase()
+                            },
                             shape = CircleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -632,8 +646,10 @@ fun ActiveWorkoutMobileScreen(
                 Card(
                     onClick = {
                         if (isActiveLift && !allDone) {
+                            haptics.confirm()
                             onLogLocalSet(exercise)
                         } else {
+                            haptics.tap()
                             onSelectActivity(exercise.exerciseId)
                         }
                     },
@@ -709,7 +725,10 @@ fun ActiveWorkoutMobileScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     FilledTonalIconButton(
-                                        onClick = { onAdjustActiveWeight(exercise.exerciseId, -exercise.unit.defaultStep) },
+                                        onClick = {
+                                            haptics.tick()
+                                            onAdjustActiveWeight(exercise.exerciseId, -exercise.unit.defaultStep)
+                                        },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Rounded.Remove, contentDescription = "Decrease weight", modifier = Modifier.size(16.dp))
@@ -721,7 +740,10 @@ fun ActiveWorkoutMobileScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     FilledTonalIconButton(
-                                        onClick = { onAdjustActiveWeight(exercise.exerciseId, exercise.unit.defaultStep) },
+                                        onClick = {
+                                            haptics.tick()
+                                            onAdjustActiveWeight(exercise.exerciseId, exercise.unit.defaultStep)
+                                        },
                                         modifier = Modifier.size(30.dp)
                                     ) {
                                         Icon(Icons.Rounded.Add, contentDescription = "Increase weight", modifier = Modifier.size(16.dp))
@@ -783,7 +805,10 @@ fun ActiveWorkoutMobileScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = onFinishWorkout,
+                    onClick = {
+                        haptics.confirm()
+                        onFinishWorkout()
+                    },
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -799,7 +824,10 @@ fun ActiveWorkoutMobileScreen(
                 }
 
                 OutlinedButton(
-                    onClick = { showDiscardDialog = true },
+                    onClick = {
+                        haptics.destructive()
+                        showDiscardDialog = true
+                    },
                     shape = CircleShape,
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error

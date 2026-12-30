@@ -55,6 +55,7 @@ import com.kinetix.pulse.shared.model.WorkoutMode
 import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
 import com.kinetix.pulse.ui.components.WorkoutDayAnatomyDialog
+import com.kinetix.pulse.ui.rememberYskHaptics
 
 /**
  * Dedicated Workouts Tab:
@@ -69,6 +70,7 @@ fun WorkoutsScreen(
     onOpenCustomWorkout: () -> Unit,
     onResumeActiveWorkout: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     var anatomyDialogTarget by remember { mutableStateOf<Pair<WorkoutMode, UpperBodySplit>?>(null) }
     val todayPlan = uiState.todaySchedulePlan
     val recommendedSplit = uiState.recommendedUpperSplit
@@ -150,8 +152,14 @@ fun WorkoutsScreen(
                 totalCount = upperTotal,
                 isCompletedToday = isDoneToday,
                 isScheduledToday = isScheduledToday,
-                onOpenSplit = { split -> onSelectMode(WorkoutMode.UPPER_BODY, split) },
-                onOpenAnatomy = { anatomyDialogTarget = Pair(WorkoutMode.UPPER_BODY, recommendedSplit) }
+                onOpenSplit = { split ->
+                    haptics.tap()
+                    onSelectMode(WorkoutMode.UPPER_BODY, split)
+                },
+                onOpenAnatomy = {
+                    haptics.tap()
+                    anatomyDialogTarget = Pair(WorkoutMode.UPPER_BODY, recommendedSplit)
+                }
             )
         }
 
@@ -172,8 +180,14 @@ fun WorkoutsScreen(
                 icon = Icons.Rounded.FitnessCenter,
                 isCompletedToday = isDoneToday,
                 isScheduledToday = isScheduledToday,
-                onClick = { onSelectMode(WorkoutMode.LOWER_BODY, null) },
-                onOpenAnatomy = { anatomyDialogTarget = Pair(WorkoutMode.LOWER_BODY, UpperBodySplit.UPPER_A) }
+                onClick = {
+                    haptics.tap()
+                    onSelectMode(WorkoutMode.LOWER_BODY, null)
+                },
+                onOpenAnatomy = {
+                    haptics.tap()
+                    anatomyDialogTarget = Pair(WorkoutMode.LOWER_BODY, UpperBodySplit.UPPER_A)
+                }
             )
         }
 
@@ -190,8 +204,14 @@ fun WorkoutsScreen(
                 icon = Icons.AutoMirrored.Rounded.DirectionsRun,
                 isCompletedToday = isDoneToday,
                 isScheduledToday = isScheduledToday,
-                onClick = { onSelectMode(WorkoutMode.ONLY_CARDIO, null) },
-                onOpenAnatomy = { anatomyDialogTarget = Pair(WorkoutMode.ONLY_CARDIO, UpperBodySplit.UPPER_A) }
+                onClick = {
+                    haptics.tap()
+                    onSelectMode(WorkoutMode.ONLY_CARDIO, null)
+                },
+                onOpenAnatomy = {
+                    haptics.tap()
+                    anatomyDialogTarget = Pair(WorkoutMode.ONLY_CARDIO, UpperBodySplit.UPPER_A)
+                }
             )
         }
 
@@ -208,8 +228,14 @@ fun WorkoutsScreen(
                 icon = Icons.Rounded.Pool,
                 isCompletedToday = isDoneToday,
                 isScheduledToday = isScheduledToday,
-                onClick = { onSelectMode(WorkoutMode.CARDIO_SWIMMING, null) },
-                onOpenAnatomy = { anatomyDialogTarget = Pair(WorkoutMode.CARDIO_SWIMMING, UpperBodySplit.UPPER_A) }
+                onClick = {
+                    haptics.tap()
+                    onSelectMode(WorkoutMode.CARDIO_SWIMMING, null)
+                },
+                onOpenAnatomy = {
+                    haptics.tap()
+                    anatomyDialogTarget = Pair(WorkoutMode.CARDIO_SWIMMING, UpperBodySplit.UPPER_A)
+                }
             )
         }
 
@@ -224,7 +250,10 @@ fun WorkoutsScreen(
                 icon = Icons.Rounded.Shuffle,
                 isCompletedToday = false,
                 isScheduledToday = false,
-                onClick = onOpenCustomWorkout,
+                onClick = {
+                    haptics.tap()
+                    onOpenCustomWorkout()
+                },
                 onOpenAnatomy = null
             )
         }

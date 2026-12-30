@@ -103,6 +103,7 @@ import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
 import com.kinetix.pulse.ui.ProgressCategoryFilter
 import com.kinetix.pulse.ui.ProgressTimeRange
+import com.kinetix.pulse.ui.rememberYskHaptics
 import com.kinetix.pulse.ui.TodayPlanOutcome
 import com.kinetix.pulse.ui.components.DynamicMuscleHeatmapCard
 import com.kinetix.pulse.ui.components.PlanVsActualPanel
@@ -156,6 +157,7 @@ fun ProgressInsightsScreen(
     onEditSetLog: (setLogId: Long, actualReps: Int, weight: Double) -> Unit,
     onDeleteSetLog: (setLogId: Long) -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val category = uiState.progressCategory
     val timeRange = uiState.progressTimeRange
     val month = uiState.selectedCalendarMonth
@@ -356,6 +358,7 @@ fun ProgressInsightsScreen(
 
                 AssistChip(
                     onClick = {
+                        haptics.tap()
                         if (uiState.healthSnapshot.hasPermissions) onSyncHealthConnect()
                         else onRequestHealthPermissions()
                     },
@@ -402,7 +405,10 @@ fun ProgressInsightsScreen(
                 items(ProgressCategoryFilter.entries) { filter ->
                     FilterChip(
                         selected = filter == category,
-                        onClick = { onSelectCategory(filter) },
+                        onClick = {
+                            haptics.tabSelect()
+                            onSelectCategory(filter)
+                        },
                         shape = CircleShape,
                         label = {
                             Text(
@@ -423,7 +429,10 @@ fun ProgressInsightsScreen(
                 ranges.forEachIndexed { idx, range ->
                     SegmentedButton(
                         selected = range == timeRange,
-                        onClick = { onSelectTimeRange(range) },
+                        onClick = {
+                            haptics.tabSelect()
+                            onSelectTimeRange(range)
+                        },
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = ranges.size),
                         label = { Text(range.label) }
                     )
@@ -445,9 +454,18 @@ fun ProgressInsightsScreen(
                     showJumpButton = !isCurrentPeriod,
                     jumpLabel = jumpResetLabel,
                     canStepForward = canStepForward,
-                    onPrevious = { onStepPeriod(-1) },
-                    onNext = { onStepPeriod(1) },
-                    onJumpToCurrent = onJumpToToday
+                    onPrevious = {
+                        haptics.tick()
+                        onStepPeriod(-1)
+                    },
+                    onNext = {
+                        haptics.tick()
+                        onStepPeriod(1)
+                    },
+                    onJumpToCurrent = {
+                        haptics.tabSelect()
+                        onJumpToToday()
+                    }
                 )
             }
         }
@@ -600,7 +618,10 @@ fun ProgressInsightsScreen(
                         dateLabel = selectedDate.format(shortDayFormatter),
                         category = category,
                         exerciseModeById = exerciseModeById,
-                        onOpenDetails = { selectedDetailDate = selectedActivity.date }
+                        onOpenDetails = {
+                            haptics.tap()
+                            selectedDetailDate = selectedActivity.date
+                        }
                     )
                 }
             }
@@ -625,7 +646,10 @@ fun ProgressInsightsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = { onChangeMonth(-1) },
+                                onClick = {
+                                    haptics.tick()
+                                    onChangeMonth(-1)
+                                },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous month", modifier = Modifier.size(20.dp))
@@ -636,7 +660,10 @@ fun ProgressInsightsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             IconButton(
-                                onClick = { onChangeMonth(1) },
+                                onClick = {
+                                    haptics.tick()
+                                    onChangeMonth(1)
+                                },
                                 enabled = month.isBefore(thisMonth),
                                 modifier = Modifier.size(32.dp)
                             ) {
@@ -677,7 +704,12 @@ fun ProgressInsightsScreen(
                                                 isFuture = isFuture,
                                                 activity = daySummary,
                                                 modifier = Modifier.weight(1f),
-                                                onClick = { if (!isFuture) onSelectDate(date) }
+                                                onClick = {
+                                                    if (!isFuture) {
+                                                        haptics.tick()
+                                                        onSelectDate(date)
+                                                    }
+                                                }
                                             )
                                         }
                                     }
@@ -713,6 +745,7 @@ fun ProgressInsightsScreen(
                         today = today,
                         onInspectDay = { date ->
                             if (!date.isAfter(today)) {
+                                haptics.tabSelect()
                                 onSelectDate(date)
                                 onSelectTimeRange(ProgressTimeRange.DAY)
                             }
@@ -764,7 +797,10 @@ fun ProgressInsightsScreen(
                         dateLabel = daySummary.date.format(fullDayFormatter),
                         category = category,
                         exerciseModeById = exerciseModeById,
-                        onOpenDetails = { selectedDetailDate = daySummary.date }
+                        onOpenDetails = {
+                            haptics.tap()
+                            selectedDetailDate = daySummary.date
+                        }
                     )
                 }
             }
@@ -814,6 +850,7 @@ fun ProgressInsightsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.destructive()
                         val id = target.sessionId
                         sessionPendingDelete = null
                         onDeleteSession(id)
@@ -823,7 +860,12 @@ fun ProgressInsightsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { sessionPendingDelete = null }) {
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        sessionPendingDelete = null
+                    }
+                ) {
                     Text("Cancel")
                 }
             }

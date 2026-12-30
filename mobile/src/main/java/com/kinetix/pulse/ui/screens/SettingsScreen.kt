@@ -32,13 +32,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
@@ -90,6 +90,7 @@ import com.kinetix.pulse.shared.logic.CalorieAndTimerEngine
 import com.kinetix.pulse.shared.model.UserProfile
 import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
+import com.kinetix.pulse.ui.rememberYskHaptics
 import com.kinetix.pulse.update.AppUpdateChecker
 import com.kinetix.pulse.update.ReleaseInfo
 import com.kinetix.pulse.update.UpdateCheckResult
@@ -115,6 +116,7 @@ fun SettingsScreen(
     onRefreshWatch: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = rememberYskHaptics()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -341,6 +343,7 @@ fun SettingsScreen(
                             }
                             Button(
                                 onClick = {
+                                    haptics.confirm()
                                     if (!isDownloadingUpdate) {
                                         if (!AppUpdateChecker.canInstallPackages(context)) {
                                             awaitingInstallPermission = true
@@ -391,6 +394,7 @@ fun SettingsScreen(
                             ) {
                                 Button(
                                     onClick = {
+                                        haptics.confirm()
                                         if (!isCheckingUpdate) {
                                             scope.launch {
                                                 isCheckingUpdate = true
@@ -432,6 +436,7 @@ fun SettingsScreen(
 
                                 OutlinedButton(
                                     onClick = {
+                                        haptics.tap()
                                         val releasesUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases"
                                         runCatching {
                                             context.startActivity(
@@ -442,7 +447,7 @@ fun SettingsScreen(
                                     shape = CircleShape
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.OpenInNew,
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                         contentDescription = "Open GitHub Releases",
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -466,7 +471,10 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { showProfileDialog = true }
+                            .clickable {
+                                haptics.tap()
+                                showProfileDialog = true
+                            }
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -538,7 +546,10 @@ fun SettingsScreen(
                                 )
                             }
                             FilledTonalIconButton(
-                                onClick = onRefreshWatch,
+                                onClick = {
+                                    haptics.tap()
+                                    onRefreshWatch()
+                                },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
@@ -580,6 +591,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             FilledTonalButton(
                                 onClick = {
+                                    haptics.tap()
                                     if (uiState.healthSnapshot.hasPermissions) onSyncHealthConnect()
                                     else onRequestHealthPermissions()
                                 },
@@ -636,7 +648,10 @@ fun SettingsScreen(
                             }
                             Switch(
                                 checked = uiState.remindersEnabled,
-                                onCheckedChange = { onToggleReminders() }
+                                onCheckedChange = {
+                                    haptics.confirm()
+                                    onToggleReminders()
+                                }
                             )
                         }
 
@@ -796,9 +811,13 @@ private fun SettingsPermissionRow(
             )
         }
         if (!granted) {
+            val haptics = rememberYskHaptics()
             Spacer(modifier = Modifier.width(8.dp))
             OutlinedButton(
-                onClick = onAction,
+                onClick = {
+                    haptics.tap()
+                    onAction()
+                },
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
             ) {
@@ -814,6 +833,7 @@ private fun BodyProfileEditDialog(
     onDismiss: () -> Unit,
     onSave: (UserProfile) -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     var weightKg by remember(initial) { mutableDoubleStateOf(initial.weightKg) }
     var heightCm by remember(initial) { mutableDoubleStateOf(initial.heightCm) }
     var ageYears by remember(initial) { mutableIntStateOf(initial.ageYears) }
@@ -852,13 +872,19 @@ private fun BodyProfileEditDialog(
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = isMale,
-                        onClick = { isMale = true },
+                        onClick = {
+                            haptics.tabSelect()
+                            isMale = true
+                        },
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         label = { Text("Male") }
                     )
                     SegmentedButton(
                         selected = !isMale,
-                        onClick = { isMale = false },
+                        onClick = {
+                            haptics.tabSelect()
+                            isMale = false
+                        },
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         label = { Text("Female") }
                     )
@@ -868,6 +894,7 @@ private fun BodyProfileEditDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    haptics.confirm()
                     onSave(
                         UserProfile(
                             weightKg = weightKg,
@@ -882,7 +909,12 @@ private fun BodyProfileEditDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    haptics.tap()
+                    onDismiss()
+                }
+            ) {
                 Text("Cancel")
             }
         }
@@ -896,6 +928,7 @@ private fun ProfileStepperRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -906,7 +939,13 @@ private fun ProfileStepperRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilledTonalIconButton(onClick = onMinus, modifier = Modifier.size(32.dp)) {
+            FilledTonalIconButton(
+                onClick = {
+                    haptics.tick()
+                    onMinus()
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
                 Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label", modifier = Modifier.size(16.dp))
             }
             Text(
@@ -915,7 +954,13 @@ private fun ProfileStepperRow(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
-            FilledTonalIconButton(onClick = onPlus, modifier = Modifier.size(32.dp)) {
+            FilledTonalIconButton(
+                onClick = {
+                    haptics.tick()
+                    onPlus()
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Increase $label", modifier = Modifier.size(16.dp))
             }
         }

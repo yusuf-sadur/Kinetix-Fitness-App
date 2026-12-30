@@ -87,6 +87,7 @@ import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
 import com.kinetix.pulse.ui.components.ExerciseAnatomyDialog
 import com.kinetix.pulse.ui.components.WorkoutDayAnatomyDialog
+import com.kinetix.pulse.ui.rememberYskHaptics
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -121,6 +122,7 @@ fun WorkoutSetupScreen(
     onOpenExerciseHistory: (String) -> Unit,
     onStartWorkout: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val mode = uiState.selectedMode
     val isCustom = uiState.isCustomSetupMode
     val isStrengthMode = isCustom || mode == WorkoutMode.UPPER_BODY || mode == WorkoutMode.LOWER_BODY
@@ -174,7 +176,12 @@ fun WorkoutSetupScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            haptics.tap()
+                            onBack()
+                        }
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back"
@@ -184,7 +191,10 @@ fun WorkoutSetupScreen(
                 actions = {
                     if (!isCustom) {
                         FilledTonalIconButton(
-                            onClick = { showDayAnatomyDialog = true },
+                            onClick = {
+                                haptics.tap()
+                                showDayAnatomyDialog = true
+                            },
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
                             Icon(
@@ -213,7 +223,10 @@ fun WorkoutSetupScreen(
                     val canStart = !uiState.isLaunchingWorkout &&
                         (isCustom || mode != WorkoutMode.ONLY_CARDIO || uiState.includeTreadmillAddon || uiState.battleRopesConfig.enabled)
                     Button(
-                        onClick = onStartWorkout,
+                        onClick = {
+                            haptics.confirm()
+                            onStartWorkout()
+                        },
                         enabled = canStart,
                         shape = CircleShape,
                         modifier = Modifier
@@ -406,7 +419,10 @@ fun WorkoutSetupScreen(
                                 }
                                 Switch(
                                     checked = uiState.includeCardioCoreFinisher,
-                                    onCheckedChange = onToggleCardioCoreFinisher
+                                    onCheckedChange = {
+                                        haptics.confirm()
+                                        onToggleCardioCoreFinisher(it)
+                                    }
                                 )
                             }
                         }
@@ -460,7 +476,10 @@ fun WorkoutSetupScreen(
                             fontWeight = FontWeight.Bold
                         )
                         FilledTonalButton(
-                            onClick = { showAddExerciseDialog = true },
+                            onClick = {
+                                haptics.tap()
+                                showAddExerciseDialog = true
+                            },
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
@@ -992,6 +1011,7 @@ private fun TreadmillSetupCard(
     onSpeedChange: (Double) -> Unit,
     onCustomizeDurations: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val speedKmh = config.mainSpeedKmh
     val isOptimal = abs(speedKmh - TreadmillConfig.OPTIMAL_SPEED_KMH) < 0.06
 
@@ -1027,7 +1047,13 @@ private fun TreadmillSetupCard(
                 }
                 if (showToggle) {
                     Spacer(modifier = Modifier.width(8.dp))
-                    Switch(checked = enabled, onCheckedChange = onToggle)
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = {
+                            haptics.confirm()
+                            onToggle(it)
+                        }
+                    )
                 }
             }
 
@@ -1284,6 +1310,7 @@ private fun ExerciseSetupCard(
     onCompleteAllSets: () -> Unit,
     onUndoDone: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val containerColor = if (isDoneToday) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
     } else {
@@ -1292,7 +1319,10 @@ private fun ExerciseSetupCard(
     val cleanWeightText = exercise.unit.format(exercise.weight)
 
     Card(
-        onClick = onOpenEdit,
+        onClick = {
+            haptics.tap()
+            onOpenEdit()
+        },
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(
@@ -1349,7 +1379,10 @@ private fun ExerciseSetupCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     FilledTonalIconButton(
-                        onClick = onOpenAnatomy,
+                        onClick = {
+                            haptics.tap()
+                            onOpenAnatomy()
+                        },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -1360,7 +1393,10 @@ private fun ExerciseSetupCard(
                         )
                     }
                     IconButton(
-                        onClick = onOpenEdit,
+                        onClick = {
+                            haptics.tap()
+                            onOpenEdit()
+                        },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -1430,7 +1466,10 @@ private fun ExerciseSetupCard(
                     }
 
                     FilledTonalIconButton(
-                        onClick = onUndoDone,
+                        onClick = {
+                            haptics.destructive()
+                            onUndoDone()
+                        },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -1441,7 +1480,10 @@ private fun ExerciseSetupCard(
                     }
                 } else {
                     FilledTonalButton(
-                        onClick = onLogSingleSet,
+                        onClick = {
+                            haptics.confirm()
+                            onLogSingleSet()
+                        },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
@@ -1452,7 +1494,10 @@ private fun ExerciseSetupCard(
                     }
 
                     Button(
-                        onClick = onCompleteAllSets,
+                        onClick = {
+                            haptics.confirm()
+                            onCompleteAllSets()
+                        },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1486,6 +1531,7 @@ private fun ExerciseEditDialog(
     onOpenHistory: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val units = listOf(WeightUnit.KG, WeightUnit.LB)
     val restPresets = listOf(60, 90, 120, 150)
 
@@ -1547,7 +1593,10 @@ private fun ExerciseEditDialog(
                             units.forEachIndexed { index, unit ->
                                 SegmentedButton(
                                     selected = exercise.unit == unit,
-                                    onClick = { onChangeWeightUnit(unit) },
+                                    onClick = {
+                                        haptics.tabSelect()
+                                        onChangeWeightUnit(unit)
+                                    },
                                     shape = SegmentedButtonDefaults.itemShape(index = index, count = units.size),
                                     label = {
                                         Text(if (unit == WeightUnit.KG) "kg (2 kg)" else "lbs (5 lb)")
@@ -1562,7 +1611,10 @@ private fun ExerciseEditDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilledTonalIconButton(
-                                onClick = { onAdjustWeight(-exercise.unit.defaultStep) },
+                                onClick = {
+                                    haptics.tick()
+                                    onAdjustWeight(-exercise.unit.defaultStep)
+                                },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Rounded.Remove, contentDescription = "Decrease weight")
@@ -1577,7 +1629,10 @@ private fun ExerciseEditDialog(
                             }
 
                             FilledTonalIconButton(
-                                onClick = { onAdjustWeight(exercise.unit.defaultStep) },
+                                onClick = {
+                                    haptics.tick()
+                                    onAdjustWeight(exercise.unit.defaultStep)
+                                },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Increase weight")
@@ -1642,13 +1697,19 @@ private fun ExerciseEditDialog(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilledTonalIconButton(
-                                    onClick = { onAdjustRest(-15) },
+                                    onClick = {
+                                        haptics.tick()
+                                        onAdjustRest(-15)
+                                    },
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Rounded.Remove, contentDescription = "Minus 15s", modifier = Modifier.size(16.dp))
                                 }
                                 FilledTonalIconButton(
-                                    onClick = { onAdjustRest(15) },
+                                    onClick = {
+                                        haptics.tick()
+                                        onAdjustRest(15)
+                                    },
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = "Plus 15s", modifier = Modifier.size(16.dp))
@@ -1663,7 +1724,10 @@ private fun ExerciseEditDialog(
                             restPresets.forEach { preset ->
                                 val selected = exercise.restSeconds == preset
                                 Surface(
-                                    onClick = { onSetRestPreset(preset) },
+                                    onClick = {
+                                        haptics.tabSelect()
+                                        onSetRestPreset(preset)
+                                    },
                                     shape = CircleShape,
                                     color = if (selected) {
                                         MaterialTheme.colorScheme.primary
@@ -1721,6 +1785,7 @@ private fun DialogStepperRow(
     onMinus: () -> Unit,
     onPlus: () -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1746,13 +1811,19 @@ private fun DialogStepperRow(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilledTonalIconButton(
-                    onClick = onMinus,
+                    onClick = {
+                        haptics.tick()
+                        onMinus()
+                    },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label", modifier = Modifier.size(16.dp))
                 }
                 FilledTonalIconButton(
-                    onClick = onPlus,
+                    onClick = {
+                        haptics.tick()
+                        onPlus()
+                    },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "Increase $label", modifier = Modifier.size(16.dp))

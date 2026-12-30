@@ -79,6 +79,7 @@ import com.kinetix.pulse.ui.ExpressiveModeColors
 import com.kinetix.pulse.ui.KinetixMobileUiState
 import com.kinetix.pulse.ui.TodayActualSummary
 import com.kinetix.pulse.ui.TodayPlanOutcome
+import com.kinetix.pulse.ui.rememberYskHaptics
 import com.kinetix.pulse.ui.components.HomeDayMusclesDialog
 import com.kinetix.pulse.ui.components.PlanVsActualPanel
 import com.kinetix.pulse.ui.components.studioDrawableForPlannedDay
@@ -134,6 +135,7 @@ fun DashboardScreen(
     onToggleReminders: () -> Unit,
     onDeleteSession: (String) -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val todayLabel = remember {
         LocalDate.now().format(HOME_DATE_FORMATTER).uppercase(Locale.getDefault())
     }
@@ -178,7 +180,10 @@ fun DashboardScreen(
 
                 WatchStatusPill(
                     watchName = uiState.connectedWatchName,
-                    onClick = onRefreshWatch
+                    onClick = {
+                        haptics.tap()
+                        onRefreshWatch()
+                    }
                 )
             }
         }
@@ -190,6 +195,7 @@ fun DashboardScreen(
                 isSyncing = uiState.isSyncingHealthConnect,
                 lastSyncEpochMs = uiState.lastHealthSyncEpochMs,
                 onClick = {
+                    haptics.tap()
                     if (uiState.healthSnapshot.hasPermissions) onSyncHealthConnect()
                     else onRequestHealthPermissions()
                 }
@@ -292,7 +298,10 @@ fun DashboardScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         TextButton(
-                            onClick = onViewAllProgress,
+                            onClick = {
+                                haptics.tap()
+                                onViewAllProgress()
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text("See all", style = MaterialTheme.typography.labelMedium)
@@ -385,6 +394,7 @@ fun DashboardScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.destructive()
                         val id = target.sessionId
                         sessionPendingDelete = null
                         onDeleteSession(id)
@@ -394,7 +404,12 @@ fun DashboardScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { sessionPendingDelete = null }) {
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        sessionPendingDelete = null
+                    }
+                ) {
                     Text("Cancel")
                 }
             }
@@ -619,6 +634,7 @@ private fun TodayFocusHeroCard(
     onToggleReminders: () -> Unit,
     onOpenDayMuscles: (LocalDate) -> Unit
 ) {
+    val haptics = rememberYskHaptics()
     val today = remember { LocalDate.now() }
     var inspectedDate by remember(today) { mutableStateOf(today) }
 
@@ -704,7 +720,10 @@ private fun TodayFocusHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
-                            onClick = { onOpenDayMuscles(inspectedDate) },
+                            onClick = {
+                                haptics.tap()
+                                onOpenDayMuscles(inspectedDate)
+                            },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -715,7 +734,10 @@ private fun TodayFocusHeroCard(
                             )
                         }
                         IconButton(
-                            onClick = onToggleReminders,
+                            onClick = {
+                                haptics.confirm()
+                                onToggleReminders()
+                            },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -753,7 +775,10 @@ private fun TodayFocusHeroCard(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = { onSelectMode(inspectedPrimaryMode, null) },
+                                onClick = {
+                                    haptics.confirm()
+                                    onSelectMode(inspectedPrimaryMode, null)
+                                },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
@@ -764,7 +789,10 @@ private fun TodayFocusHeroCard(
                                 Text("Cardio + Ropes", maxLines = 1)
                             }
                             FilledTonalButton(
-                                onClick = { onSelectMode(inspectedSecondaryMode, null) },
+                                onClick = {
+                                    haptics.confirm()
+                                    onSelectMode(inspectedSecondaryMode, null)
+                                },
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
@@ -775,7 +803,10 @@ private fun TodayFocusHeroCard(
                         }
                     } else if (inspectedPrimaryMode != null) {
                         Button(
-                            onClick = { onSelectMode(inspectedPrimaryMode, inspectedPlan.upperSplit) },
+                            onClick = {
+                                haptics.confirm()
+                                onSelectMode(inspectedPrimaryMode, inspectedPlan.upperSplit)
+                            },
                             shape = CircleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -792,7 +823,10 @@ private fun TodayFocusHeroCard(
                     }
                 } else {
                     FilledTonalButton(
-                        onClick = onBrowseWorkouts,
+                        onClick = {
+                            haptics.tap()
+                            onBrowseWorkouts()
+                        },
                         shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -828,7 +862,10 @@ private fun TodayFocusHeroCard(
                                     isSelected = dayProgress.date == inspectedDate,
                                     isToday = dayProgress.date == today,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { inspectedDate = dayProgress.date }
+                                    onClick = {
+                                        haptics.tabSelect()
+                                        inspectedDate = dayProgress.date
+                                    }
                                 )
                             }
                         }

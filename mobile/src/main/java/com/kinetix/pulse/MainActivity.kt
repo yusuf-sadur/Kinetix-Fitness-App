@@ -16,25 +16,18 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +48,8 @@ import com.kinetix.pulse.ui.KinetixMobileTheme
 import com.kinetix.pulse.ui.KinetixMobileViewModel
 import com.kinetix.pulse.ui.MobileScreen
 import com.kinetix.pulse.ui.MobileTab
+import com.kinetix.pulse.ui.components.ExpressiveBottomNavBar
+import com.kinetix.pulse.ui.rememberYskHaptics
 import com.kinetix.pulse.ui.screens.ActiveWorkoutMobileScreen
 import com.kinetix.pulse.ui.screens.DashboardScreen
 import com.kinetix.pulse.ui.screens.ExerciseProgressBottomSheet
@@ -105,6 +100,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             KinetixMobileTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val haptics = rememberYskHaptics()
                 val app = application as KinetixMobileApp
                 val requestHealthPermissions = remember(app) {
                     {
@@ -157,73 +153,25 @@ class MainActivity : ComponentActivity() {
                                 Scaffold(
                                     containerColor = MaterialTheme.colorScheme.background,
                                     bottomBar = {
-                                        NavigationBar(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            tonalElevation = 0.dp
-                                        ) {
-                                            val navColors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            NavigationBarItem(
-                                                selected = uiState.selectedTab == MobileTab.HOME,
-                                                onClick = { viewModel.selectTab(MobileTab.HOME) },
-                                                colors = navColors,
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Home,
-                                                        contentDescription = "Home"
-                                                    )
-                                                },
-                                                label = { Text("Home") }
-                                            )
-                                            NavigationBarItem(
-                                                selected = uiState.selectedTab == MobileTab.WORKOUTS,
-                                                onClick = { viewModel.selectTab(MobileTab.WORKOUTS) },
-                                                colors = navColors,
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.FitnessCenter,
-                                                        contentDescription = "Workouts"
-                                                    )
-                                                },
-                                                label = { Text("Workouts") }
-                                            )
-                                            NavigationBarItem(
-                                                selected = uiState.selectedTab == MobileTab.PROGRESS,
-                                                onClick = { viewModel.selectTab(MobileTab.PROGRESS) },
-                                                colors = navColors,
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Insights,
-                                                        contentDescription = "Progress"
-                                                    )
-                                                },
-                                                label = { Text("Progress") }
-                                            )
-                                            NavigationBarItem(
-                                                selected = uiState.selectedTab == MobileTab.SETTINGS,
-                                                onClick = { viewModel.selectTab(MobileTab.SETTINGS) },
-                                                colors = navColors,
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Settings,
-                                                        contentDescription = "Settings"
-                                                    )
-                                                },
-                                                label = { Text("Settings") }
-                                            )
-                                        }
+                                        ExpressiveBottomNavBar(
+                                            selectedTab = uiState.selectedTab,
+                                            onSelectTab = viewModel::selectTab
+                                        )
                                     }
                                 ) { innerPadding ->
                                     AnimatedContent(
                                         targetState = uiState.selectedTab,
                                         transitionSpec = {
-                                            fadeIn(animationSpec = tween(160)) togetherWith
-                                                fadeOut(animationSpec = tween(120))
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            val slideOffset: (Int) -> Int = { fullWidth ->
+                                                if (forward) fullWidth / 12 else -fullWidth / 12
+                                            }
+                                            (slideInHorizontally(animationSpec = tween(220), initialOffsetX = slideOffset) +
+                                                fadeIn(animationSpec = tween(200))) togetherWith
+                                                (slideOutHorizontally(
+                                                    animationSpec = tween(160),
+                                                    targetOffsetX = { -slideOffset(it) }
+                                                ) + fadeOut(animationSpec = tween(140)))
                                         },
                                         label = "main_tab_transition"
                                     ) { tab ->
@@ -390,13 +338,19 @@ class MainActivity : ComponentActivity() {
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Button(
-                                                onClick = { viewModel.openWorkoutMode(primaryMode, null) },
+                                                onClick = {
+                                                    haptics.confirm()
+                                                    viewModel.openWorkoutMode(primaryMode, null)
+                                                },
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Text("Cardio + Ropes")
                                             }
                                             FilledTonalButton(
-                                                onClick = { viewModel.openWorkoutMode(secondaryMode, null) },
+                                                onClick = {
+                                                    haptics.confirm()
+                                                    viewModel.openWorkoutMode(secondaryMode, null)
+                                                },
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Text("Swimming")
@@ -408,14 +362,22 @@ class MainActivity : ComponentActivity() {
                             confirmButton = {
                                 if (secondaryMode == null && primaryMode != null) {
                                     Button(
-                                        onClick = { viewModel.openWorkoutMode(primaryMode, plan.upperSplit) }
+                                        onClick = {
+                                            haptics.confirm()
+                                            viewModel.openWorkoutMode(primaryMode, plan.upperSplit)
+                                        }
                                     ) {
                                         Text("Start ${plan.title}")
                                     }
                                 }
                             },
                             dismissButton = {
-                                TextButton(onClick = viewModel::dismissScheduledLaunchPrompt) {
+                                TextButton(
+                                    onClick = {
+                                        haptics.tap()
+                                        viewModel.dismissScheduledLaunchPrompt()
+                                    }
+                                ) {
                                     Text("Later")
                                 }
                             }

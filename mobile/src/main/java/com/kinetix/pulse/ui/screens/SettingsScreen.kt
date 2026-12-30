@@ -82,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -609,6 +610,29 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 }
+                            }
+                        }
+
+                        if (uiState.healthSnapshot.isAvailable) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tap()
+                                    runCatching {
+                                        context.startActivity(
+                                            HealthConnectClient.getHealthConnectManageDataIntent(context)
+                                        )
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("View Synced Workouts in Health Connect")
                             }
                         }
                     }

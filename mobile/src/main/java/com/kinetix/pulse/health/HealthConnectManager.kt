@@ -473,9 +473,11 @@ class HealthConnectManager(private val context: Context) {
                 model = "Pixel Watch 4",
                 type = Device.TYPE_WATCH
             )
-            val baseMetadata = Metadata.autoRecorded(
+            val recordVersion = System.currentTimeMillis()
+            val baseMetadata = Metadata.activelyRecorded(
                 device = watchDevice,
-                clientRecordId = "ysk_${summary.sessionId}"
+                clientRecordId = "ysk_${summary.sessionId}",
+                clientRecordVersion = recordVersion
             )
 
             val exerciseType = when (summary.mode) {
@@ -541,6 +543,8 @@ class HealthConnectManager(private val context: Context) {
             }
 
             val records = mutableListOf<Record>(sessionRecord)
+            val grantedPerms = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+            val canWriteTotalKcal = HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class) in grantedPerms
 
             // When an external app (e.g., Fitbit) already logged an overlapping session, write ONLY
             // the detailed ExerciseSessionRecord (with exercise segments & weight breakdown) and skip
@@ -553,11 +557,28 @@ class HealthConnectManager(private val context: Context) {
                         endTime = endInstant,
                         endZoneOffset = endOffset,
                         energy = Energy.kilocalories(summary.totalCaloriesBurned),
-                        metadata = Metadata.autoRecorded(
+                        metadata = Metadata.activelyRecorded(
                             device = watchDevice,
-                            clientRecordId = "ysk_active_kcal_${summary.sessionId}"
+                            clientRecordId = "ysk_active_kcal_${summary.sessionId}",
+                            clientRecordVersion = recordVersion
                         )
                     )
+                    if (canWriteTotalKcal) {
+                        val bmrForDuration = CalorieAndTimerEngine.bmrKcalPerMinute() *
+                            (summary.durationSeconds.coerceAtLeast(60L) / 60.0)
+                        records += TotalCaloriesBurnedRecord(
+                            startTime = startInstant,
+                            startZoneOffset = startOffset,
+                            endTime = endInstant,
+                            endZoneOffset = endOffset,
+                            energy = Energy.kilocalories(summary.totalCaloriesBurned + bmrForDuration),
+                            metadata = Metadata.activelyRecorded(
+                                device = watchDevice,
+                                clientRecordId = "ysk_kcal_${summary.sessionId}",
+                                clientRecordVersion = recordVersion
+                            )
+                        )
+                    }
                 }
 
                 if (summary.totalSteps > 0) {
@@ -567,9 +588,10 @@ class HealthConnectManager(private val context: Context) {
                         endTime = endInstant,
                         endZoneOffset = endOffset,
                         count = summary.totalSteps.toLong(),
-                        metadata = Metadata.autoRecorded(
+                        metadata = Metadata.activelyRecorded(
                             device = watchDevice,
-                            clientRecordId = "ysk_steps_${summary.sessionId}"
+                            clientRecordId = "ysk_steps_${summary.sessionId}",
+                            clientRecordVersion = recordVersion
                         )
                     )
                 }
@@ -581,9 +603,10 @@ class HealthConnectManager(private val context: Context) {
                         endTime = endInstant,
                         endZoneOffset = endOffset,
                         distance = Length.meters(summary.swimMeters.toDouble()),
-                        metadata = Metadata.autoRecorded(
+                        metadata = Metadata.activelyRecorded(
                             device = watchDevice,
-                            clientRecordId = "ysk_swim_${summary.sessionId}"
+                            clientRecordId = "ysk_swim_${summary.sessionId}",
+                            clientRecordVersion = recordVersion
                         )
                     )
                 }
@@ -601,9 +624,10 @@ class HealthConnectManager(private val context: Context) {
                                 beatsPerMinute = summary.avgHeartRateBpm.toLong()
                             )
                         ),
-                        metadata = Metadata.autoRecorded(
+                        metadata = Metadata.activelyRecorded(
                             device = watchDevice,
-                            clientRecordId = "ysk_hr_${summary.sessionId}"
+                            clientRecordId = "ysk_hr_${summary.sessionId}",
+                            clientRecordVersion = recordVersion
                         )
                     )
                 }

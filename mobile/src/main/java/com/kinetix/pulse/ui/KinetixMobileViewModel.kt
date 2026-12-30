@@ -761,7 +761,7 @@ class KinetixMobileViewModel(
             _uiState.update { it.copy(isSyncingHealthConnect = true) }
             try {
                 val previousHealth = _uiState.value.healthSnapshot
-                val needOneTimeSegmentBackfill = !syncPrefs.getBoolean(KEY_BACKFILLED_HC_SEGMENTS_V1, false)
+                val needOneTimeSegmentBackfill = !syncPrefs.getBoolean(KEY_BACKFILLED_HC_ACTIVE_V2, false)
                 val (report, pushedExercisesCount, health) = withTimeout(25_000L) {
                     withContext(Dispatchers.IO) {
                         val rep = repository.syncHistoricalFromHealthConnect(healthConnectManager)
@@ -771,8 +771,8 @@ class KinetixMobileViewModel(
                                 forceRepushDetailed = needOneTimeSegmentBackfill,
                                 preloadedExternalWindows = rep.externalOverlapWindows
                             ).also {
-                                if (needOneTimeSegmentBackfill) {
-                                    syncPrefs.edit().putBoolean(KEY_BACKFILLED_HC_SEGMENTS_V1, true).apply()
+                                if (needOneTimeSegmentBackfill && it > 0) {
+                                    syncPrefs.edit().putBoolean(KEY_BACKFILLED_HC_ACTIVE_V2, true).apply()
                                 }
                             }
                         } else {
@@ -2045,7 +2045,7 @@ class KinetixMobileViewModel(
         private const val PREFS_SYNC = "ysk_health_sync_prefs"
         private const val KEY_LAST_HEALTH_SYNC_MS = "last_health_sync_ms"
         private const val KEY_BACKFILLED_AB_CRUNCH_2026_12_10_11 = "backfilled_ab_crunch_2026_12_10_11"
-        private const val KEY_BACKFILLED_HC_SEGMENTS_V1 = "backfilled_hc_segments_v1"
+        private const val KEY_BACKFILLED_HC_ACTIVE_V2 = "backfilled_hc_active_v2"
         private const val KEY_PROFILE_WEIGHT_KG = "profile_weight_kg"
         private const val KEY_PROFILE_HEIGHT_CM = "profile_height_cm"
         private const val KEY_PROFILE_AGE_YEARS = "profile_age_years"

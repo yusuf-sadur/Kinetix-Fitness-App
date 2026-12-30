@@ -192,7 +192,8 @@ class HealthConnectManager(private val context: Context) {
      */
     suspend fun readExternalHistoricalScan(
         daysBack: Long = 365L,
-        skipAggregateExternalIds: Set<String> = emptySet()
+        skipAggregateExternalIds: Set<String> = emptySet(),
+        skipAggregatePredicate: ((recordId: String, mode: WorkoutMode, isGenericStrength: Boolean, startMs: Long, endMs: Long) -> Boolean)? = null
     ): ExternalHealthScanResult = withContext(Dispatchers.IO) {
         val client = getClientOrNull() ?: return@withContext ExternalHealthScanResult()
         val startedMs = System.currentTimeMillis()
@@ -256,11 +257,15 @@ class HealthConnectManager(private val context: Context) {
             val validSessions = mutableListOf<ExternalHealthSession>()
             val needsAggregate = mutableListOf<Pair<ExerciseSessionRecord, Triple<WorkoutMode, Boolean, Boolean>>>()
 
-            // Fast path: emit already-imported old records immediately without redundant Health Connect aggregate IPCs
+            // Fast path: emit already-imported or already-merged old records immediately without redundant Health Connect aggregate IPCs
             for (candidate in mappedCandidates) {
                 val (record, mapped) = candidate
-                if (record.metadata.id in skipAggregateExternalIds) {
-                    val (mappedMode, isGenericStrength, isTreadmillWalk) = mapped
+                val (mappedMode, isGenericStrength, isTreadmillWalk) = mapped
+                val startMs = record.startTime.toEpochMilli()
+                val endMs = record.endTime.toEpochMilli()
+                val skipAgg = record.metadata.id in skipAggregateExternalIds ||
+                    (skipAggregatePredicate?.invoke(record.metadata.id, mappedMode, isGenericStrength, startMs, endMs) == true)
+                if (skipAgg) {
                     val durationSec = ChronoUnit.SECONDS.between(record.startTime, record.endTime)
                         .coerceAtLeast(60L)
                     val recordLapCount = record.laps.size
@@ -280,8 +285,8 @@ class HealthConnectManager(private val context: Context) {
                         notes = record.notes.orEmpty(),
                         mappedMode = mappedMode,
                         isGenericStrength = isGenericStrength,
-                        startedAtEpochMs = record.startTime.toEpochMilli(),
-                        finishedAtEpochMs = record.endTime.toEpochMilli(),
+                        startedAtEpochMs = startMs,
+                        finishedAtEpochMs = endMs,
                         durationSeconds = durationSec,
                         caloriesBurned = 0.0,
                         totalSteps = 0,

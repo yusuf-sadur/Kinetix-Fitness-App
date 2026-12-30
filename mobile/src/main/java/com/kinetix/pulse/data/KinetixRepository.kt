@@ -371,8 +371,8 @@ class KinetixRepository(
         val deletedExternalIds = dao.getAllDeletedExternalIds().toSet()
         val allExisting = dao.getAllSessionsSnapshot()
 
-        // Skip redundant Health Connect per-workout aggregate() IPCs for workouts deleted by user
-        // or already imported > 7 days ago with valid calories (cuts sync from 30s+ down to < 1s!).
+        // Skip redundant Health Connect per-workout aggregate() IPCs for workouts deleted by user,
+        // already imported > 7 days ago, or already merged with an existing > 7-day-old YSK session.
         val recentRefreshCutoffMs = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
         val skipAggregateExternalIds = buildSet {
             addAll(deletedExternalIds)
@@ -380,17 +380,39 @@ class KinetixRepository(
                 val extId = existing.externalHealthConnectId
                 if (existing.source == SessionSource.HEALTH_CONNECT &&
                     extId != null &&
-                    existing.finishedAtEpochMs < recentRefreshCutoffMs &&
-                    existing.totalCaloriesBurned > 0.0
+                    existing.finishedAtEpochMs < recentRefreshCutoffMs
                 ) {
                     add(extId)
                 }
             }
         }
+        val oldYskSessions = allExisting.filter {
+            it.source == SessionSource.YSK_APP && it.finishedAtEpochMs < recentRefreshCutoffMs
+        }
 
         val scan = healthConnectManager.readExternalHistoricalScan(
             daysBack = 365L,
-            skipAggregateExternalIds = skipAggregateExternalIds
+            skipAggregateExternalIds = skipAggregateExternalIds,
+            skipAggregatePredicate = { _, extMode, extIsGenericStrength, extStartMs, extEndMs ->
+                if (extEndMs >= recentRefreshCutoffMs) {
+                    false
+                } else {
+                    val extDate = Instant.ofEpochMilli(extEndMs).atZone(zone).toLocalDate()
+                    oldYskSessions.any { ysk ->
+                        val sameCat = when (extMode) {
+                            WorkoutMode.CARDIO_SWIMMING -> ysk.mode == WorkoutMode.CARDIO_SWIMMING
+                            WorkoutMode.ONLY_CARDIO -> ysk.mode == WorkoutMode.ONLY_CARDIO || ysk.treadmillIncluded
+                            WorkoutMode.UPPER_BODY, WorkoutMode.LOWER_BODY ->
+                                ysk.mode == extMode ||
+                                    (extIsGenericStrength && (ysk.mode == WorkoutMode.UPPER_BODY || ysk.mode == WorkoutMode.LOWER_BODY))
+                        }
+                        if (!sameCat) return@any false
+                        val yskDate = Instant.ofEpochMilli(ysk.finishedAtEpochMs).atZone(zone).toLocalDate()
+                        val overlapMs = minOf(ysk.finishedAtEpochMs, extEndMs) - maxOf(ysk.startedAtEpochMs, extStartMs)
+                        overlapMs >= 5L * 60L * 1000L || yskDate == extDate
+                    }
+                }
+            }
         )
         val externalSessions = scan.validSessions
 

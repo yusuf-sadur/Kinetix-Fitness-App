@@ -27,13 +27,16 @@ import com.kinetix.pulse.shared.model.CompletedSetPayload
 import com.kinetix.pulse.shared.model.UnitFormatter
 import com.kinetix.pulse.shared.model.WorkoutMode
 import com.kinetix.pulse.shared.model.WorkoutSummaryPayload
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 data class HealthConnectDailySnapshot(
@@ -62,9 +65,18 @@ data class ExternalHealthSession(
     val treadmillIncluded: Boolean
 )
 
+data class ExternalOverlapWindow(
+    val mode: WorkoutMode,
+    val isGenericStrength: Boolean,
+    val startEpochMs: Long,
+    val endEpochMs: Long
+)
+
 data class ExternalHealthScanResult(
     val validSessions: List<ExternalHealthSession> = emptyList(),
-    val ignoredExternalIds: Set<String> = emptySet()
+    val ignoredExternalIds: Set<String> = emptySet(),
+    val overlapWindows: List<ExternalOverlapWindow> = emptyList(),
+    val interruptedByBackground: Boolean = false
 )
 
 class HealthConnectManager(private val context: Context) {
@@ -117,12 +129,16 @@ class HealthConnectManager(private val context: Context) {
         }
     }
 
-    suspend fun readTodaySnapshot(): HealthConnectDailySnapshot {
-        val client = getClientOrNull() ?: return HealthConnectDailySnapshot(isAvailable = false)
-        return try {
+    suspend fun readTodaySnapshot(
+        previousSnapshot: HealthConnectDailySnapshot? = null
+    ): HealthConnectDailySnapshot = withContext(Dispatchers.IO) {
+        val client = getClientOrNull() ?: return@withContext HealthConnectDailySnapshot(isAvailable = false)
+        var permissionsGranted = false
+        try {
             val granted = client.permissionController.getGrantedPermissions()
-            if (!granted.containsAll(requiredPermissions)) {
-                return HealthConnectDailySnapshot(isAvailable = true, hasPermissions = false)
+            permissionsGranted = granted.containsAll(requiredPermissions)
+            if (!permissionsGranted) {
+                return@withContext HealthConnectDailySnapshot(isAvailable = true, hasPermissions = false)
             }
             val zone = ZoneId.systemDefault()
             val startOfDay = LocalDate.now(zone).atStartOfDay(zone).toInstant()
@@ -145,9 +161,23 @@ class HealthConnectManager(private val context: Context) {
                 todayCaloriesKcal = kcal,
                 todaySteps = steps
             )
+        } catch (se: SecurityException) {
+            // Android Health Connect throws SecurityException when aggregate() is called while app is in background.
+            // Preserve true permission status & previous values instead of falsely showing disconnected!
+            Log.w(TAG, "Health Connect readTodaySnapshot skipped (foreground required): ${se.message}")
+            if (permissionsGranted || previousSnapshot?.hasPermissions == true) {
+                previousSnapshot?.copy(isAvailable = true, hasPermissions = true)
+                    ?: HealthConnectDailySnapshot(isAvailable = true, hasPermissions = true)
+            } else {
+                HealthConnectDailySnapshot(isAvailable = true, hasPermissions = false)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to read today's Health Connect stats", t)
-            HealthConnectDailySnapshot(isAvailable = true, hasPermissions = false)
+            if (permissionsGranted && previousSnapshot != null) {
+                previousSnapshot.copy(isAvailable = true, hasPermissions = true)
+            } else {
+                HealthConnectDailySnapshot(isAvailable = true, hasPermissions = permissionsGranted)
+            }
         }
     }
 
@@ -155,12 +185,20 @@ class HealthConnectManager(private val context: Context) {
      * Reads historical workouts tracked in Google Health / Fitbit / other apps (excluding records
      * written by YSK Fitness itself) AND reports IDs of ignored non-gym sports (e.g. Cricket,
      * Football, Tennis, generic Sport) so previously mis-imported records are cleanly purged.
+     *
+     * Performance: Skips per-session `client.aggregate()` IPC calls for [skipAggregateExternalIds]
+     * (older already-imported workouts with calories already saved, or user-deleted workouts) and
+     * runs remaining aggregations in bounded parallel batches on Dispatchers.IO.
      */
-    suspend fun readExternalHistoricalScan(daysBack: Long = 365L): ExternalHealthScanResult {
-        val client = getClientOrNull() ?: return ExternalHealthScanResult()
-        return try {
+    suspend fun readExternalHistoricalScan(
+        daysBack: Long = 365L,
+        skipAggregateExternalIds: Set<String> = emptySet()
+    ): ExternalHealthScanResult = withContext(Dispatchers.IO) {
+        val client = getClientOrNull() ?: return@withContext ExternalHealthScanResult()
+        val startedMs = System.currentTimeMillis()
+        try {
             val granted = client.permissionController.getGrantedPermissions()
-            if (!granted.containsAll(requiredPermissions)) return ExternalHealthScanResult()
+            if (!granted.containsAll(requiredPermissions)) return@withContext ExternalHealthScanResult()
 
             val hasFullHistory = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
             val effectiveDays = if (hasFullHistory) daysBack else daysBack.coerceAtMost(29L)
@@ -186,8 +224,9 @@ class HealthConnectManager(private val context: Context) {
                 pageToken = response.pageToken
             } while (pageToken != null)
 
-            val validSessions = mutableListOf<ExternalHealthSession>()
             val ignoredExternalIds = mutableSetOf<String>()
+            val mappedCandidates = mutableListOf<Pair<ExerciseSessionRecord, Triple<WorkoutMode, Boolean, Boolean>>>()
+            val overlapWindows = mutableListOf<ExternalOverlapWindow>()
 
             for (record in externalRecords) {
                 val mapped = mapExternalExerciseType(record)
@@ -195,79 +234,166 @@ class HealthConnectManager(private val context: Context) {
                     ignoredExternalIds += record.metadata.id
                     continue
                 }
-                val (mappedMode, isGenericStrength, isTreadmillWalk) = mapped
-                val durationSec = ChronoUnit.SECONDS.between(record.startTime, record.endTime)
-                    .coerceAtLeast(60L)
-
-                val canReadTotalFallback = HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
-                val metricsToAggregate = buildSet {
-                    add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
-                    if (canReadTotalFallback) add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
-                    add(StepsRecord.COUNT_TOTAL)
-                    add(DistanceRecord.DISTANCE_TOTAL)
-                    add(HeartRateRecord.BPM_AVG)
-                    add(HeartRateRecord.BPM_MAX)
-                }
-                val agg = runCatching {
-                    client.aggregate(
-                        AggregateRequest(
-                            metrics = metricsToAggregate,
-                            timeRangeFilter = TimeRangeFilter.between(record.startTime, record.endTime)
-                        )
-                    )
-                }.getOrNull()
-
-                val activeKcal = agg?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories ?: 0.0
-                val totalKcalFallback = agg?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories ?: 0.0
-                // Prefer strictly ActiveCaloriesBurnedRecord; only if absent, subtract BMR from TotalCalories over workout duration
-                val calories = if (activeKcal > 0.0) {
-                    activeKcal
-                } else if (totalKcalFallback > 0.0) {
-                    CalorieAndTimerEngine.subtractBmrFromTotalCalories(totalKcalFallback, durationSec)
-                } else {
-                    0.0
-                }
-                val steps = agg?.get(StepsRecord.COUNT_TOTAL)?.toInt() ?: 0
-                val distanceMeters = agg?.get(DistanceRecord.DISTANCE_TOTAL)?.inMeters?.roundToInt() ?: 0
-                val avgHr = agg?.get(HeartRateRecord.BPM_AVG)?.toInt() ?: 0
-                val maxHr = agg?.get(HeartRateRecord.BPM_MAX)?.toInt() ?: 0
-
-                val recordLapCount = record.laps.size
-                val recordLapMeters = record.laps.sumOf { it.length?.inMeters ?: 0.0 }.roundToInt()
-                val swimMeters = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) {
-                    maxOf(distanceMeters, recordLapMeters)
-                } else 0
-                val swimLaps = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) {
-                    when {
-                        recordLapCount > 0 -> recordLapCount
-                        swimMeters > 0 -> (swimMeters / 25.0).roundToInt()
-                        else -> 0
-                    }
-                } else 0
-
-                validSessions += ExternalHealthSession(
-                    externalId = record.metadata.id,
-                    originPackage = record.metadata.dataOrigin.packageName,
-                    title = record.title.orEmpty(),
-                    notes = record.notes.orEmpty(),
-                    mappedMode = mappedMode,
-                    isGenericStrength = isGenericStrength,
-                    startedAtEpochMs = record.startTime.toEpochMilli(),
-                    finishedAtEpochMs = record.endTime.toEpochMilli(),
-                    durationSeconds = durationSec,
-                    caloriesBurned = calories,
-                    totalSteps = steps,
-                    swimMeters = swimMeters,
-                    swimLaps = swimLaps,
-                    avgHeartRateBpm = avgHr,
-                    maxHeartRateBpm = maxHr,
-                    treadmillIncluded = isTreadmillWalk
+                mappedCandidates += record to mapped
+                overlapWindows += ExternalOverlapWindow(
+                    mode = mapped.first,
+                    isGenericStrength = mapped.second,
+                    startEpochMs = record.startTime.toEpochMilli(),
+                    endEpochMs = record.endTime.toEpochMilli()
                 )
             }
+
+            val canReadTotalFallback = HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
+            val metricsToAggregate = buildSet {
+                add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+                if (canReadTotalFallback) add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
+                add(StepsRecord.COUNT_TOTAL)
+                add(DistanceRecord.DISTANCE_TOTAL)
+                add(HeartRateRecord.BPM_AVG)
+                add(HeartRateRecord.BPM_MAX)
+            }
+
+            val validSessions = mutableListOf<ExternalHealthSession>()
+            val needsAggregate = mutableListOf<Pair<ExerciseSessionRecord, Triple<WorkoutMode, Boolean, Boolean>>>()
+
+            // Fast path: emit already-imported old records immediately without redundant Health Connect aggregate IPCs
+            for (candidate in mappedCandidates) {
+                val (record, mapped) = candidate
+                if (record.metadata.id in skipAggregateExternalIds) {
+                    val (mappedMode, isGenericStrength, isTreadmillWalk) = mapped
+                    val durationSec = ChronoUnit.SECONDS.between(record.startTime, record.endTime)
+                        .coerceAtLeast(60L)
+                    val recordLapCount = record.laps.size
+                    val recordLapMeters = record.laps.sumOf { it.length?.inMeters ?: 0.0 }.roundToInt()
+                    val swimMeters = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) recordLapMeters else 0
+                    val swimLaps = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) {
+                        when {
+                            recordLapCount > 0 -> recordLapCount
+                            swimMeters > 0 -> (swimMeters / 25.0).roundToInt()
+                            else -> 0
+                        }
+                    } else 0
+                    validSessions += ExternalHealthSession(
+                        externalId = record.metadata.id,
+                        originPackage = record.metadata.dataOrigin.packageName,
+                        title = record.title.orEmpty(),
+                        notes = record.notes.orEmpty(),
+                        mappedMode = mappedMode,
+                        isGenericStrength = isGenericStrength,
+                        startedAtEpochMs = record.startTime.toEpochMilli(),
+                        finishedAtEpochMs = record.endTime.toEpochMilli(),
+                        durationSeconds = durationSec,
+                        caloriesBurned = 0.0,
+                        totalSteps = 0,
+                        swimMeters = swimMeters,
+                        swimLaps = swimLaps,
+                        avgHeartRateBpm = 0,
+                        maxHeartRateBpm = 0,
+                        treadmillIncluded = isTreadmillWalk
+                    )
+                } else {
+                    needsAggregate += candidate
+                }
+            }
+
+            // Aggregate only new / recent / missing-calorie workouts in bounded parallel chunks (6 at a time)
+            val backgroundBlocked = AtomicBoolean(false)
+            for (batch in needsAggregate.chunked(6)) {
+                if (backgroundBlocked.get()) break
+                val batchSessions = coroutineScope {
+                    batch.map { (record, mapped) ->
+                        async(Dispatchers.IO) {
+                            val (mappedMode, isGenericStrength, isTreadmillWalk) = mapped
+                            val durationSec = ChronoUnit.SECONDS.between(record.startTime, record.endTime)
+                                .coerceAtLeast(60L)
+                            val agg = if (backgroundBlocked.get()) {
+                                null
+                            } else {
+                                try {
+                                    client.aggregate(
+                                        AggregateRequest(
+                                            metrics = metricsToAggregate,
+                                            timeRangeFilter = TimeRangeFilter.between(record.startTime, record.endTime)
+                                        )
+                                    )
+                                } catch (se: SecurityException) {
+                                    backgroundBlocked.set(true)
+                                    Log.w(TAG, "Stopping historical aggregate batch (app moved to background)")
+                                    null
+                                } catch (t: Throwable) {
+                                    Log.w(TAG, "Aggregate failed for external session ${record.metadata.id}", t)
+                                    null
+                                }
+                            }
+
+                            val activeKcal = agg?.get(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)?.inKilocalories ?: 0.0
+                            val totalKcalFallback = agg?.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL)?.inKilocalories ?: 0.0
+                            val calories = if (activeKcal > 0.0) {
+                                activeKcal
+                            } else if (totalKcalFallback > 0.0) {
+                                CalorieAndTimerEngine.subtractBmrFromTotalCalories(totalKcalFallback, durationSec)
+                            } else {
+                                0.0
+                            }
+                            val steps = agg?.get(StepsRecord.COUNT_TOTAL)?.toInt() ?: 0
+                            val distanceMeters = agg?.get(DistanceRecord.DISTANCE_TOTAL)?.inMeters?.roundToInt() ?: 0
+                            val avgHr = agg?.get(HeartRateRecord.BPM_AVG)?.toInt() ?: 0
+                            val maxHr = agg?.get(HeartRateRecord.BPM_MAX)?.toInt() ?: 0
+
+                            val recordLapCount = record.laps.size
+                            val recordLapMeters = record.laps.sumOf { it.length?.inMeters ?: 0.0 }.roundToInt()
+                            val swimMeters = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) {
+                                maxOf(distanceMeters, recordLapMeters)
+                            } else 0
+                            val swimLaps = if (mappedMode == WorkoutMode.CARDIO_SWIMMING) {
+                                when {
+                                    recordLapCount > 0 -> recordLapCount
+                                    swimMeters > 0 -> (swimMeters / 25.0).roundToInt()
+                                    else -> 0
+                                }
+                            } else 0
+
+                            ExternalHealthSession(
+                                externalId = record.metadata.id,
+                                originPackage = record.metadata.dataOrigin.packageName,
+                                title = record.title.orEmpty(),
+                                notes = record.notes.orEmpty(),
+                                mappedMode = mappedMode,
+                                isGenericStrength = isGenericStrength,
+                                startedAtEpochMs = record.startTime.toEpochMilli(),
+                                finishedAtEpochMs = record.endTime.toEpochMilli(),
+                                durationSeconds = durationSec,
+                                caloriesBurned = calories,
+                                totalSteps = steps,
+                                swimMeters = swimMeters,
+                                swimLaps = swimLaps,
+                                avgHeartRateBpm = avgHr,
+                                maxHeartRateBpm = maxHr,
+                                treadmillIncluded = isTreadmillWalk
+                            )
+                        }
+                    }.awaitAll()
+                }
+                validSessions += batchSessions
+            }
+
+            val elapsedMs = System.currentTimeMillis() - startedMs
+            Log.i(
+                TAG,
+                "Historical scan completed in ${elapsedMs}ms: ${externalRecords.size} raw, ${mappedCandidates.size} valid, " +
+                    "${needsAggregate.size} aggregated, ${mappedCandidates.size - needsAggregate.size} cached/skipped, " +
+                    "bgBlocked=${backgroundBlocked.get()}"
+            )
+
             ExternalHealthScanResult(
                 validSessions = validSessions,
-                ignoredExternalIds = ignoredExternalIds
+                ignoredExternalIds = ignoredExternalIds,
+                overlapWindows = overlapWindows,
+                interruptedByBackground = backgroundBlocked.get()
             )
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Historical Health Connect scan skipped (foreground required): ${se.message}")
+            ExternalHealthScanResult(interruptedByBackground = true)
         } catch (t: Throwable) {
             Log.e(TAG, "Failed reading historical Health Connect sessions", t)
             ExternalHealthScanResult()
@@ -280,42 +406,57 @@ class HealthConnectManager(private val context: Context) {
     /**
      * Bidirectional write with overlap protection:
      * Checks if an external app (e.g. Google Health / Fitbit) already logged an overlapping
-     * workout in Health Connect; if so, skips writing a duplicate record back to Health Connect.
+     * workout in Health Connect; if so, writes ONLY the detailed ExerciseSessionRecord (with
+     * ExerciseSegments & weights) and skips calories/steps/HR/distance to prevent double-counting.
      */
-    suspend fun writeWorkoutSummary(summary: WorkoutSummaryPayload): Boolean {
-        val client = getClientOrNull() ?: return false
-        return try {
-            if (!hasAllPermissions()) return false
+    suspend fun writeWorkoutSummary(
+        summary: WorkoutSummaryPayload,
+        preloadedExternalWindows: List<ExternalOverlapWindow>? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val client = getClientOrNull() ?: return@withContext false
+        try {
+            if (!hasAllPermissions()) return@withContext false
 
             val startInstant = Instant.ofEpochMilli(summary.startedAtEpochMs)
             val endInstant = Instant.ofEpochMilli(
                 summary.finishedAtEpochMs.coerceAtLeast(summary.startedAtEpochMs + 1_000L)
             )
+            val startMs = startInstant.toEpochMilli()
+            val endMs = endInstant.toEpochMilli()
 
             // Guard against double-writing if an external app already logged an overlapping same-category session
-            val existingExternalOverlap = runCatching {
-                val existing = client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = ExerciseSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(
-                            startInstant.minus(5, ChronoUnit.MINUTES),
-                            endInstant.plus(5, ChronoUnit.MINUTES)
-                        )
-                    )
-                )
-                existing.records.any { rec ->
-                    if (rec.metadata.dataOrigin.packageName == context.packageName) return@any false
-                    val mapped = mapExternalExerciseType(rec) ?: return@any false
-                    val sameCategory = isSameCategory(summary.mode, mapped.first, mapped.second)
-                    val overlapStart = maxOf(startInstant.toEpochMilli(), rec.startTime.toEpochMilli())
-                    val overlapEnd = minOf(endInstant.toEpochMilli(), rec.endTime.toEpochMilli())
+            val existingExternalOverlap = if (preloadedExternalWindows != null) {
+                preloadedExternalWindows.any { win ->
+                    val sameCategory = isSameCategory(summary.mode, win.mode, win.isGenericStrength)
+                    val overlapStart = maxOf(startMs, win.startEpochMs)
+                    val overlapEnd = minOf(endMs, win.endEpochMs)
                     sameCategory && (overlapEnd - overlapStart) >= 5L * 60L * 1000L
                 }
-            }.getOrDefault(false)
+            } else {
+                runCatching {
+                    val existing = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = ExerciseSessionRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(
+                                startInstant.minus(5, ChronoUnit.MINUTES),
+                                endInstant.plus(5, ChronoUnit.MINUTES)
+                            )
+                        )
+                    )
+                    existing.records.any { rec ->
+                        if (rec.metadata.dataOrigin.packageName == context.packageName) return@any false
+                        val mapped = mapExternalExerciseType(rec) ?: return@any false
+                        val sameCategory = isSameCategory(summary.mode, mapped.first, mapped.second)
+                        val overlapStart = maxOf(startMs, rec.startTime.toEpochMilli())
+                        val overlapEnd = minOf(endMs, rec.endTime.toEpochMilli())
+                        sameCategory && (overlapEnd - overlapStart) >= 5L * 60L * 1000L
+                    }
+                }.getOrDefault(false)
+            }
 
             if (existingExternalOverlap && summary.completedSets.isEmpty()) {
                 Log.i(TAG, "Skipping duplicate Health Connect write: overlapping same-category external session already present")
-                return true
+                return@withContext true
             }
 
             val zone = ZoneId.systemDefault()

@@ -1,5 +1,6 @@
 package com.kinetix.pulse.data
 
+import com.kinetix.pulse.health.ExternalOverlapWindow
 import com.kinetix.pulse.health.HealthConnectManager
 import com.kinetix.pulse.shared.data.ExerciseEntity
 import com.kinetix.pulse.shared.data.KinetixDao
@@ -21,7 +22,9 @@ import java.time.ZoneId
 data class HealthSyncReport(
     val importedCount: Int = 0,
     val mergedOrSkippedDuplicates: Int = 0,
-    val totalExternalFound: Int = 0
+    val totalExternalFound: Int = 0,
+    val externalOverlapWindows: List<ExternalOverlapWindow> = emptyList(),
+    val interruptedByBackground: Boolean = false
 )
 
 class KinetixRepository(
@@ -240,7 +243,8 @@ class KinetixRepository(
      */
     suspend fun syncSessionToHealthConnect(
         sessionId: String,
-        healthConnectManager: HealthConnectManager
+        healthConnectManager: HealthConnectManager,
+        preloadedExternalWindows: List<ExternalOverlapWindow>? = null
     ): Boolean {
         val session = dao.getSessionById(sessionId) ?: run {
             // Session was deleted after its last set was undone -> clean up Health Connect record too
@@ -284,7 +288,10 @@ class KinetixRepository(
             maxHeartRateBpm = session.maxHeartRateBpm,
             totalCaloriesBurned = session.totalCaloriesBurned
         )
-        val ok = healthConnectManager.writeWorkoutSummary(summary)
+        val ok = healthConnectManager.writeWorkoutSummary(
+            summary = summary,
+            preloadedExternalWindows = preloadedExternalWindows
+        )
         if (ok && session.source == SessionSource.YSK_APP) {
             dao.markSessionSyncedToHealthConnect(session.sessionId)
         }
@@ -292,22 +299,28 @@ class KinetixRepository(
     }
 
     /**
-     * Pushes all recent YSK sessions (last 30 days) with unsynced or detailed logged exercises
-     * up to Google Health Connect so every tracked lift appears with ExerciseSegments & weights.
+     * Pushes unsynced YSK sessions (and, on one-time backfill, recent sessions with logged sets)
+     * up to Google Health Connect using preloaded overlap windows (zero redundant readRecords IPCs!).
      */
     suspend fun pushRecentExerciseLogsToHealthConnect(
         healthConnectManager: HealthConnectManager,
-        daysBack: Long = 30L
+        daysBack: Long = 30L,
+        forceRepushDetailed: Boolean = false,
+        preloadedExternalWindows: List<ExternalOverlapWindow>? = null
     ): Int {
         if (!healthConnectManager.hasAllPermissions()) return 0
         val cutoff = System.currentTimeMillis() - (daysBack * 24L * 3600L * 1000L)
         val recentSessions = dao.getSessionsSinceSnapshot(cutoff)
         var pushed = 0
         recentSessions.forEach { session ->
-            val logs = dao.getSetLogsForSession(session.sessionId)
-            val shouldPush = (session.source == SessionSource.YSK_APP && !session.syncedToHealthConnect) ||
-                logs.isNotEmpty()
-            if (shouldPush && syncSessionToHealthConnect(session.sessionId, healthConnectManager)) {
+            val shouldPush = if (session.source == SessionSource.YSK_APP && !session.syncedToHealthConnect) {
+                true
+            } else if (forceRepushDetailed) {
+                dao.getSetLogCountForSession(session.sessionId) > 0
+            } else {
+                false
+            }
+            if (shouldPush && syncSessionToHealthConnect(session.sessionId, healthConnectManager, preloadedExternalWindows)) {
                 pushed++
             }
         }
@@ -354,12 +367,32 @@ class KinetixRepository(
     suspend fun syncHistoricalFromHealthConnect(
         healthConnectManager: HealthConnectManager
     ): HealthSyncReport {
-        val scan = healthConnectManager.readExternalHistoricalScan(daysBack = 365L)
-        val externalSessions = scan.validSessions
-
         val zone = ZoneId.systemDefault()
         val deletedExternalIds = dao.getAllDeletedExternalIds().toSet()
         val allExisting = dao.getAllSessionsSnapshot()
+
+        // Skip redundant Health Connect per-workout aggregate() IPCs for workouts deleted by user
+        // or already imported > 7 days ago with valid calories (cuts sync from 30s+ down to < 1s!).
+        val recentRefreshCutoffMs = System.currentTimeMillis() - (7L * 24L * 3600L * 1000L)
+        val skipAggregateExternalIds = buildSet {
+            addAll(deletedExternalIds)
+            allExisting.forEach { existing ->
+                val extId = existing.externalHealthConnectId
+                if (existing.source == SessionSource.HEALTH_CONNECT &&
+                    extId != null &&
+                    existing.finishedAtEpochMs < recentRefreshCutoffMs &&
+                    existing.totalCaloriesBurned > 0.0
+                ) {
+                    add(extId)
+                }
+            }
+        }
+
+        val scan = healthConnectManager.readExternalHistoricalScan(
+            daysBack = 365L,
+            skipAggregateExternalIds = skipAggregateExternalIds
+        )
+        val externalSessions = scan.validSessions
 
         // Auto-clean any previously mis-imported non-gym sports (e.g. Cricket, Football, generic Sport)
         if (scan.ignoredExternalIds.isNotEmpty()) {
@@ -374,7 +407,10 @@ class KinetixRepository(
         }
 
         if (externalSessions.isEmpty()) {
-            return HealthSyncReport()
+            return HealthSyncReport(
+                externalOverlapWindows = scan.overlapWindows,
+                interruptedByBackground = scan.interruptedByBackground
+            )
         }
 
         val existingSessions = dao.getAllSessionsSnapshot()
@@ -504,7 +540,9 @@ class KinetixRepository(
         return HealthSyncReport(
             importedCount = imported,
             mergedOrSkippedDuplicates = skippedOrMerged,
-            totalExternalFound = externalSessions.size
+            totalExternalFound = externalSessions.size,
+            externalOverlapWindows = scan.overlapWindows,
+            interruptedByBackground = scan.interruptedByBackground
         )
     }
 

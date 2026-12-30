@@ -390,7 +390,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshForCurrentDateIfNeeded()
+        viewModel.refreshEnvironmentStatus(autoSyncHistory = false)
     }
 
     override fun onNewIntent(intent: Intent) {

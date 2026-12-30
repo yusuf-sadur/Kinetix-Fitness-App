@@ -37,13 +37,17 @@ import com.kinetix.pulse.shared.model.WorkoutPlanPayload
 import com.kinetix.pulse.shared.model.WorkoutSummaryPayload
 import com.kinetix.pulse.wear.MobileSessionBus
 import com.kinetix.pulse.wear.WearableBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -733,7 +737,9 @@ class KinetixMobileViewModel(
     fun refreshEnvironmentStatus(autoSyncHistory: Boolean = false) {
         refreshForCurrentDateIfNeeded()
         viewModelScope.launch {
-            val health = healthConnectManager.readTodaySnapshot()
+            val health = healthConnectManager.readTodaySnapshot(
+                previousSnapshot = _uiState.value.healthSnapshot
+            )
             val watchNodes = wearableBridge.findConnectedWatchNodes()
             val primaryWatch = watchNodes.firstOrNull { it.isNearby } ?: watchNodes.firstOrNull()
             _uiState.update {
@@ -753,35 +759,66 @@ class KinetixMobileViewModel(
         if (_uiState.value.isSyncingHealthConnect) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingHealthConnect = true) }
-            val report = repository.syncHistoricalFromHealthConnect(healthConnectManager)
-            val pushedExercisesCount = repository.pushRecentExerciseLogsToHealthConnect(healthConnectManager)
-            val health = healthConnectManager.readTodaySnapshot()
-            val statusMsg = when {
-                !health.hasPermissions -> "Grant Health Connect permission to sync workouts"
-                report.importedCount > 0 && pushedExercisesCount > 0 ->
-                    "Imported ${report.importedCount} · Auto-logged $pushedExercisesCount to Google Health"
-                report.importedCount > 0 ->
-                    "Imported ${report.importedCount} workouts · ${report.mergedOrSkippedDuplicates} duplicates prevented"
-                pushedExercisesCount > 0 ->
-                    "Synced · $pushedExercisesCount exercise logs updated in Google Health"
-                report.totalExternalFound > 0 ->
-                    "Up to date · ${report.mergedOrSkippedDuplicates} already synced (0 duplicates)"
-                else -> "Health Connect synced · Up to date"
-            }
-            val syncedAtMs = if (health.hasPermissions) {
-                System.currentTimeMillis().also { ts ->
-                    syncPrefs.edit().putLong(KEY_LAST_HEALTH_SYNC_MS, ts).apply()
+            try {
+                val previousHealth = _uiState.value.healthSnapshot
+                val needOneTimeSegmentBackfill = !syncPrefs.getBoolean(KEY_BACKFILLED_HC_SEGMENTS_V1, false)
+                val (report, pushedExercisesCount, health) = withTimeout(25_000L) {
+                    withContext(Dispatchers.IO) {
+                        val rep = repository.syncHistoricalFromHealthConnect(healthConnectManager)
+                        val pushed = if (!rep.interruptedByBackground) {
+                            repository.pushRecentExerciseLogsToHealthConnect(
+                                healthConnectManager = healthConnectManager,
+                                forceRepushDetailed = needOneTimeSegmentBackfill,
+                                preloadedExternalWindows = rep.externalOverlapWindows
+                            ).also {
+                                if (needOneTimeSegmentBackfill) {
+                                    syncPrefs.edit().putBoolean(KEY_BACKFILLED_HC_SEGMENTS_V1, true).apply()
+                                }
+                            }
+                        } else {
+                            0
+                        }
+                        val snap = healthConnectManager.readTodaySnapshot(previousSnapshot = previousHealth)
+                        Triple(rep, pushed, snap)
+                    }
                 }
-            } else {
-                _uiState.value.lastHealthSyncEpochMs
-            }
-            _uiState.update {
-                it.copy(
-                    healthSnapshot = health,
-                    isSyncingHealthConnect = false,
-                    healthSyncStatusText = statusMsg,
-                    lastHealthSyncEpochMs = syncedAtMs
-                )
+                val statusMsg = when {
+                    !health.hasPermissions -> "Grant Health Connect permission to sync workouts"
+                    report.interruptedByBackground -> "Keep app open briefly to finish Google Health sync"
+                    report.importedCount > 0 && pushedExercisesCount > 0 ->
+                        "Imported ${report.importedCount} · Auto-logged $pushedExercisesCount to Google Health"
+                    report.importedCount > 0 ->
+                        "Imported ${report.importedCount} workouts · ${report.mergedOrSkippedDuplicates} duplicates prevented"
+                    pushedExercisesCount > 0 ->
+                        "Synced · $pushedExercisesCount exercise logs updated in Google Health"
+                    report.totalExternalFound > 0 ->
+                        "Up to date · ${report.mergedOrSkippedDuplicates} already synced (0 duplicates)"
+                    else -> "Health Connect synced · Up to date"
+                }
+                val syncedAtMs = if (health.hasPermissions && !report.interruptedByBackground) {
+                    System.currentTimeMillis().also { ts ->
+                        syncPrefs.edit().putLong(KEY_LAST_HEALTH_SYNC_MS, ts).apply()
+                    }
+                } else {
+                    _uiState.value.lastHealthSyncEpochMs
+                }
+                _uiState.update {
+                    it.copy(
+                        healthSnapshot = health,
+                        healthSyncStatusText = statusMsg,
+                        lastHealthSyncEpochMs = syncedAtMs
+                    )
+                }
+            } catch (_: TimeoutCancellationException) {
+                _uiState.update {
+                    it.copy(healthSyncStatusText = "Google Health sync timed out — tap Sync to retry")
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(healthSyncStatusText = "Sync paused — tap Sync while app is open")
+                }
+            } finally {
+                _uiState.update { it.copy(isSyncingHealthConnect = false) }
             }
         }
     }
@@ -2008,6 +2045,7 @@ class KinetixMobileViewModel(
         private const val PREFS_SYNC = "ysk_health_sync_prefs"
         private const val KEY_LAST_HEALTH_SYNC_MS = "last_health_sync_ms"
         private const val KEY_BACKFILLED_AB_CRUNCH_2026_12_10_11 = "backfilled_ab_crunch_2026_12_10_11"
+        private const val KEY_BACKFILLED_HC_SEGMENTS_V1 = "backfilled_hc_segments_v1"
         private const val KEY_PROFILE_WEIGHT_KG = "profile_weight_kg"
         private const val KEY_PROFILE_HEIGHT_CM = "profile_height_cm"
         private const val KEY_PROFILE_AGE_YEARS = "profile_age_years"

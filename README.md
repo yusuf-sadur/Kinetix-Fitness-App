@@ -7,7 +7,7 @@ A multi-module Android + Wear OS fitness system built with Material 3 Expressive
 - **Dynamic Rep Ranges & Smart Default Weight Progression:** Compound lifts (`3 × 8–12`, `2:00` rest), isolations (`3 × 10–15`, `1:15–1:30` rest), live per-set weight overrides on phone & watch, and automatic next-session weight progression when bumping load on final sets.
 - **3D Studio Muscle Anatomy Maps:** Per-exercise and full-day Planned vs. Actual 3D anatomical muscle maps (including out-of-plan exercises and incline treadmill/swimming cardio highlights).
 - **Wear OS Companion (`:wear`):** Manual strength set/rep logging, circular shaded pill bezel countdown ring, configurable `2m + 30m @ 15% + 3m` Incline Treadmill protocol, Battle Ropes HIIT intervals, and native Wear Health Services 25m Pool Swimming with Automatic Water Lock.
-- **Google Health Connect & In-App OTA Updates:** Two-way Active Energy & workout sync, plus a **Settings** tab with Body Profile customization and built-in **GitHub Releases OTA updates** (`yusuf-sadur/ysk-fitness-app`).
+- **Google Health Connect & In-App OTA Updates:** Two-way Active Energy & workout sync (including native per-exercise `ExerciseSegment`s and weights), plus a **Settings** tab with Body Profile customization and built-in **GitHub Releases OTA updates** (`yusuf-sadur/Kinetix-Fitness-App`).
 
 ## Module Overview
 - **`:shared`** (`com.kinetix.pulse.shared`) — Shared Room entities/DAOs, exercise catalog & anatomy mappings, ACSM/Keytel calorie engine, smart progression logic, and Wearable DataLayer contracts.
@@ -25,5 +25,5 @@ storeFile=keystore/ysk-fitness-release.jks
 storePassword=YOUR_STORE_PASSWORD
 keyAlias=ysk-fitness
 keyPassword=YOUR_KEY_PASSWORD
-githubRepo=yusuf-sadur/ysk-fitness-app
+githubRepo=yusuf-sadur/Kinetix-Fitness-App
 ```

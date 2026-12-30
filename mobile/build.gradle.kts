@@ -13,7 +13,7 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
-val githubRepo = keystoreProps.getProperty("githubRepo") ?: "yusuf-sadur/ysk-fitness-app"
+val githubRepo = keystoreProps.getProperty("githubRepo") ?: "yusuf-sadur/Kinetix-Fitness-App"
 
 android {
     namespace = "com.kinetix.pulse"

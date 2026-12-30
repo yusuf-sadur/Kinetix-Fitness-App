@@ -754,14 +754,19 @@ class KinetixMobileViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncingHealthConnect = true) }
             val report = repository.syncHistoricalFromHealthConnect(healthConnectManager)
+            val pushedExercisesCount = repository.pushRecentExerciseLogsToHealthConnect(healthConnectManager)
             val health = healthConnectManager.readTodaySnapshot()
             val statusMsg = when {
-                !health.hasPermissions -> "Grant Health Connect permission to import history"
+                !health.hasPermissions -> "Grant Health Connect permission to sync workouts"
+                report.importedCount > 0 && pushedExercisesCount > 0 ->
+                    "Imported ${report.importedCount} · Auto-logged $pushedExercisesCount to Google Health"
                 report.importedCount > 0 ->
                     "Imported ${report.importedCount} workouts · ${report.mergedOrSkippedDuplicates} duplicates prevented"
+                pushedExercisesCount > 0 ->
+                    "Synced · $pushedExercisesCount exercise logs updated in Google Health"
                 report.totalExternalFound > 0 ->
                     "Up to date · ${report.mergedOrSkippedDuplicates} already synced (0 duplicates)"
-                else -> "Health Connect synced · No external workouts found"
+                else -> "Health Connect synced · Up to date"
             }
             val syncedAtMs = if (health.hasPermissions) {
                 System.currentTimeMillis().also { ts ->
@@ -916,6 +921,7 @@ class KinetixMobileViewModel(
     fun reclassifyImportedSession(sessionId: String, newMode: WorkoutMode) {
         viewModelScope.launch {
             repository.reclassifySessionMode(sessionId, newMode)
+            repository.syncSessionToHealthConnect(sessionId, healthConnectManager)
         }
     }
 
@@ -934,13 +940,19 @@ class KinetixMobileViewModel(
 
     fun editSavedSetLog(setLogId: Long, actualReps: Int, weight: Double) {
         viewModelScope.launch {
-            repository.updateSetLog(setLogId, actualReps, weight)
+            val sessionId = repository.updateSetLog(setLogId, actualReps, weight)
+            if (sessionId != null) {
+                repository.syncSessionToHealthConnect(sessionId, healthConnectManager)
+            }
         }
     }
 
     fun deleteSavedSetLog(setLogId: Long) {
         viewModelScope.launch {
-            repository.deleteSetLog(setLogId, _uiState.value.userProfile)
+            val sessionId = repository.deleteSetLog(setLogId, _uiState.value.userProfile)
+            if (sessionId != null) {
+                repository.syncSessionToHealthConnect(sessionId, healthConnectManager)
+            }
         }
     }
 
@@ -971,6 +983,7 @@ class KinetixMobileViewModel(
                 swimLaps = swimLaps,
                 swimStrokes = swimStrokes
             )
+            repository.syncSessionToHealthConnect(sessionId, healthConnectManager)
         }
     }
 
@@ -1229,10 +1242,11 @@ class KinetixMobileViewModel(
         val state = _uiState.value
         if (state.battleRopesCompletedToday) return
         viewModelScope.launch {
-            repository.logBattleRopesCompletedToday(
+            val dailySessionId = repository.logBattleRopesCompletedToday(
                 config = state.battleRopesConfig,
                 profile = state.userProfile
             )
+            repository.syncSessionToHealthConnect(dailySessionId, healthConnectManager)
         }
     }
 
@@ -1364,12 +1378,13 @@ class KinetixMobileViewModel(
             state.selectedUpperSplit.name
         } else ""
         viewModelScope.launch {
-            repository.logQuickSetsForToday(
+            val dailySessionId = repository.logQuickSetsForToday(
                 exercise = exercise,
                 setsToAdd = 1,
                 splitTag = splitTag,
                 profile = state.userProfile
             )
+            repository.syncSessionToHealthConnect(dailySessionId, healthConnectManager)
         }
     }
 
@@ -1382,22 +1397,24 @@ class KinetixMobileViewModel(
             val doneSoFar = _uiState.value.completedSetsToday[exercise.exerciseId] ?: 0
             if (doneSoFar >= exercise.targetSets) return@launch
             val remaining = exercise.targetSets - doneSoFar
-            repository.logQuickSetsForToday(
+            val dailySessionId = repository.logQuickSetsForToday(
                 exercise = exercise,
                 setsToAdd = remaining,
                 splitTag = splitTag,
                 profile = state.userProfile
             )
+            repository.syncSessionToHealthConnect(dailySessionId, healthConnectManager)
         }
     }
 
     fun undoExerciseCompletedToday(exerciseId: String, mode: WorkoutMode) {
         viewModelScope.launch {
-            repository.resetExerciseCompletedToday(
+            val dailySessionId = repository.resetExerciseCompletedToday(
                 exerciseId = exerciseId,
                 mode = mode,
                 profile = _uiState.value.userProfile
             )
+            repository.syncSessionToHealthConnect(dailySessionId, healthConnectManager)
         }
     }
 
@@ -1846,7 +1863,7 @@ class KinetixMobileViewModel(
                 totalCaloriesBurned = calories
             )
 
-            repository.saveCompletedSummary(summary)
+            repository.saveCompletedSummary(summary, healthConnectManager)
             val hcSynced = healthConnectManager.writeWorkoutSummary(summary)
             if (hcSynced) {
                 repository.markSyncedToHealthConnect(summary.sessionId)

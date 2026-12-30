@@ -59,6 +59,7 @@ private val InProgressBorder = Color(0xFFFFB74D)
 private val InProgressText = Color(0xFFFFE0B2)
 
 private val HEADER_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+private val SHORT_MONTH_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
 
 /**
  * Reusable Planned vs Actual comparison panel showing:
@@ -100,9 +101,9 @@ fun PlanVsActualPanel(
     }
 
     val dayHeading = when (item.date) {
-        today -> "${item.plan.fullDay.uppercase(Locale.getDefault())} · TODAY"
-        today.minusDays(1) -> "${item.plan.fullDay.uppercase(Locale.getDefault())} · YESTERDAY"
-        today.plusDays(1) -> "${item.plan.fullDay.uppercase(Locale.getDefault())} · TOMORROW"
+        today -> "TODAY · ${item.date.format(SHORT_MONTH_DAY_FMT).uppercase(Locale.getDefault())}"
+        today.minusDays(1) -> "YESTERDAY · ${item.date.format(SHORT_MONTH_DAY_FMT).uppercase(Locale.getDefault())}"
+        today.plusDays(1) -> "TOMORROW · ${item.date.format(SHORT_MONTH_DAY_FMT).uppercase(Locale.getDefault())}"
         else -> item.date.format(HEADER_DATE_FMT).uppercase(Locale.getDefault())
     }
 
@@ -148,19 +149,25 @@ fun PlanVsActualPanel(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (showJumpToToday && onJumpToToday != null) {
-                        Text(
-                            text = "· Today",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(onClick = onJumpToToday)
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
+                        Surface(
+                            onClick = onJumpToToday,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+                        ) {
+                            Text(
+                                text = "↩ Today",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
 

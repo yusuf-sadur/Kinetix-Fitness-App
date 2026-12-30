@@ -70,7 +70,7 @@ class MobileWearListenerService : WearableListenerService() {
 
         serviceScope.launch {
             runCatching {
-                app.repository.saveCompletedSummary(summary)
+                app.repository.saveCompletedSummary(summary, app.healthConnectManager)
                 val synced = app.healthConnectManager.writeWorkoutSummary(summary)
                 if (synced) {
                     app.repository.markSyncedToHealthConnect(summary.sessionId)

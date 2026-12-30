@@ -7,6 +7,8 @@ import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseLap
+import androidx.health.connect.client.records.ExerciseSegment
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
@@ -19,7 +21,9 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Length
+import com.kinetix.pulse.shared.data.ExerciseSeedData
 import com.kinetix.pulse.shared.logic.CalorieAndTimerEngine
+import com.kinetix.pulse.shared.model.CompletedSetPayload
 import com.kinetix.pulse.shared.model.UnitFormatter
 import com.kinetix.pulse.shared.model.WorkoutMode
 import com.kinetix.pulse.shared.model.WorkoutSummaryPayload
@@ -309,7 +313,7 @@ class HealthConnectManager(private val context: Context) {
                 }
             }.getOrDefault(false)
 
-            if (existingExternalOverlap) {
+            if (existingExternalOverlap && summary.completedSets.isEmpty()) {
                 Log.i(TAG, "Skipping duplicate Health Connect write: overlapping same-category external session already present")
                 return true
             }
@@ -332,106 +336,138 @@ class HealthConnectManager(private val context: Context) {
                 WorkoutMode.UPPER_BODY, WorkoutMode.LOWER_BODY ->
                     ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING
                 WorkoutMode.ONLY_CARDIO ->
-                    ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+                    if (summary.battleRopesCompleted || summary.completedSets.isNotEmpty()) {
+                        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING
+                    } else {
+                        ExerciseSessionRecord.EXERCISE_TYPE_WALKING
+                    }
                 WorkoutMode.CARDIO_SWIMMING ->
                     ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL
             }
 
-            val notes = buildString {
-                append("YSK Fitness ${summary.mode.displayName}")
-                if (summary.splitTag.isNotBlank()) {
-                    append(" (${summary.splitTag.replace('_', ' ')})")
-                }
-                if (summary.completedSets.isNotEmpty()) {
-                    append(" · ${summary.completedSets.size} sets logged")
-                }
-                if (summary.treadmillCompleted) {
-                    append(" · Incline ${summary.treadmillInclinePercent}% @ ${UnitFormatter.formatSpeedDual(summary.treadmillSpeedKmh)}")
-                }
-                if (summary.battleRopesCompleted) {
-                    append(" · Battle Ropes (${summary.battleRopesRounds} rounds)")
-                }
-                if (summary.swimMeters > 0) {
-                    append(" · ${summary.swimMeters}m (${summary.swimLaps} x ${summary.poolLengthMeters}m laps)")
+            val notes = buildDetailedExerciseNotes(summary)
+            val segments = buildExerciseSegments(
+                summary = summary,
+                exerciseType = exerciseType,
+                startInstant = startInstant,
+                endInstant = endInstant
+            )
+            val laps = buildSwimLaps(
+                summary = summary,
+                startInstant = startInstant,
+                endInstant = endInstant
+            )
+
+            val sessionTitle = buildString {
+                append("YSK Fitness · ")
+                when {
+                    summary.mode == WorkoutMode.UPPER_BODY && summary.splitTag == "UPPER_A" -> append("Upper A")
+                    summary.mode == WorkoutMode.UPPER_BODY && summary.splitTag == "UPPER_B" -> append("Upper B")
+                    else -> append(summary.mode.displayName)
                 }
             }
 
-            val records = mutableListOf<Record>(
+            val sessionRecord = runCatching {
                 ExerciseSessionRecord(
                     startTime = startInstant,
                     startZoneOffset = startOffset,
                     endTime = endInstant,
                     endZoneOffset = endOffset,
+                    metadata = baseMetadata,
                     exerciseType = exerciseType,
-                    title = "YSK Fitness · ${summary.mode.displayName}",
+                    title = sessionTitle,
                     notes = notes,
-                    metadata = baseMetadata
+                    segments = segments,
+                    laps = laps
                 )
-            )
-
-            if (summary.totalCaloriesBurned > 0.0) {
-                records += ActiveCaloriesBurnedRecord(
+            }.getOrElse { err ->
+                Log.w(TAG, "Falling back to ExerciseSessionRecord without segments/laps", err)
+                ExerciseSessionRecord(
                     startTime = startInstant,
                     startZoneOffset = startOffset,
                     endTime = endInstant,
                     endZoneOffset = endOffset,
-                    energy = Energy.kilocalories(summary.totalCaloriesBurned),
-                    metadata = Metadata.autoRecorded(
-                        device = watchDevice,
-                        clientRecordId = "ysk_active_kcal_${summary.sessionId}"
-                    )
-                )
-            }
-
-            if (summary.totalSteps > 0) {
-                records += StepsRecord(
-                    startTime = startInstant,
-                    startZoneOffset = startOffset,
-                    endTime = endInstant,
-                    endZoneOffset = endOffset,
-                    count = summary.totalSteps.toLong(),
-                    metadata = Metadata.autoRecorded(
-                        device = watchDevice,
-                        clientRecordId = "ysk_steps_${summary.sessionId}"
-                    )
+                    metadata = baseMetadata,
+                    exerciseType = exerciseType,
+                    title = sessionTitle,
+                    notes = notes
                 )
             }
 
-            if (summary.swimMeters > 0) {
-                records += DistanceRecord(
-                    startTime = startInstant,
-                    startZoneOffset = startOffset,
-                    endTime = endInstant,
-                    endZoneOffset = endOffset,
-                    distance = Length.meters(summary.swimMeters.toDouble()),
-                    metadata = Metadata.autoRecorded(
-                        device = watchDevice,
-                        clientRecordId = "ysk_swim_${summary.sessionId}"
-                    )
-                )
-            }
+            val records = mutableListOf<Record>(sessionRecord)
 
-            if (summary.avgHeartRateBpm > 30) {
-                val midpoint = startInstant.plusMillis((endInstant.toEpochMilli() - startInstant.toEpochMilli()) / 2L)
-                records += HeartRateRecord(
-                    startTime = startInstant,
-                    startZoneOffset = startOffset,
-                    endTime = endInstant,
-                    endZoneOffset = endOffset,
-                    samples = listOf(
-                        HeartRateRecord.Sample(
-                            time = midpoint,
-                            beatsPerMinute = summary.avgHeartRateBpm.toLong()
+            // When an external app (e.g., Fitbit) already logged an overlapping session, write ONLY
+            // the detailed ExerciseSessionRecord (with exercise segments & weight breakdown) and skip
+            // calories/steps/HR/distance so Health Connect NEVER double-counts energy or steps!
+            if (!existingExternalOverlap) {
+                if (summary.totalCaloriesBurned > 0.0) {
+                    records += ActiveCaloriesBurnedRecord(
+                        startTime = startInstant,
+                        startZoneOffset = startOffset,
+                        endTime = endInstant,
+                        endZoneOffset = endOffset,
+                        energy = Energy.kilocalories(summary.totalCaloriesBurned),
+                        metadata = Metadata.autoRecorded(
+                            device = watchDevice,
+                            clientRecordId = "ysk_active_kcal_${summary.sessionId}"
                         )
-                    ),
-                    metadata = Metadata.autoRecorded(
-                        device = watchDevice,
-                        clientRecordId = "ysk_hr_${summary.sessionId}"
                     )
-                )
+                }
+
+                if (summary.totalSteps > 0) {
+                    records += StepsRecord(
+                        startTime = startInstant,
+                        startZoneOffset = startOffset,
+                        endTime = endInstant,
+                        endZoneOffset = endOffset,
+                        count = summary.totalSteps.toLong(),
+                        metadata = Metadata.autoRecorded(
+                            device = watchDevice,
+                            clientRecordId = "ysk_steps_${summary.sessionId}"
+                        )
+                    )
+                }
+
+                if (summary.swimMeters > 0) {
+                    records += DistanceRecord(
+                        startTime = startInstant,
+                        startZoneOffset = startOffset,
+                        endTime = endInstant,
+                        endZoneOffset = endOffset,
+                        distance = Length.meters(summary.swimMeters.toDouble()),
+                        metadata = Metadata.autoRecorded(
+                            device = watchDevice,
+                            clientRecordId = "ysk_swim_${summary.sessionId}"
+                        )
+                    )
+                }
+
+                if (summary.avgHeartRateBpm > 30) {
+                    val midpoint = startInstant.plusMillis((endInstant.toEpochMilli() - startInstant.toEpochMilli()) / 2L)
+                    records += HeartRateRecord(
+                        startTime = startInstant,
+                        startZoneOffset = startOffset,
+                        endTime = endInstant,
+                        endZoneOffset = endOffset,
+                        samples = listOf(
+                            HeartRateRecord.Sample(
+                                time = midpoint,
+                                beatsPerMinute = summary.avgHeartRateBpm.toLong()
+                            )
+                        ),
+                        metadata = Metadata.autoRecorded(
+                            device = watchDevice,
+                            clientRecordId = "ysk_hr_${summary.sessionId}"
+                        )
+                    )
+                }
             }
 
             client.insertRecords(records)
+            Log.i(
+                TAG,
+                "Synced YSK session ${summary.sessionId} to Health Connect (${segments.size} exercise segments, ${laps.size} laps, overlap=$existingExternalOverlap)"
+            )
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed writing workout summary to Health Connect", t)
@@ -500,6 +536,207 @@ class HealthConnectManager(private val context: Context) {
                     }
                 }
             ).awaitAll()
+        }
+    }
+
+    private fun segmentTypeForExerciseId(exerciseId: String): Int = when (exerciseId) {
+        ExerciseSeedData.ID_CHEST_PRESS -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_BENCH_PRESS
+        ExerciseSeedData.ID_PEC_DECK_FLY -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_WEIGHTLIFTING
+        ExerciseSeedData.ID_LAT_PULLDOWN -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_LAT_PULL_DOWN
+        ExerciseSeedData.ID_SEATED_ROW -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_DUMBBELL_ROW
+        ExerciseSeedData.ID_SHOULDER_PRESS -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_SHOULDER_PRESS
+        ExerciseSeedData.ID_REAR_DELT -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_LATERAL_RAISE
+        ExerciseSeedData.ID_LATERAL_RAISE -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_DUMBBELL_LATERAL_RAISE
+        ExerciseSeedData.ID_TRICEP_MACHINE -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_DOUBLE_ARM_TRICEPS_EXTENSION
+        ExerciseSeedData.ID_BICEP_MACHINE,
+        ExerciseSeedData.ID_DB_BICEP_CURL,
+        ExerciseSeedData.ID_HAMMER_CURL -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_ARM_CURL
+        "lower_leg_extension" -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_LEG_EXTENSION
+        "lower_leg_curl" -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_LEG_CURL
+        "lower_leg_press" -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_LEG_PRESS
+        "lower_inner_thigh" -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_WEIGHTLIFTING
+        ExerciseSeedData.ID_SEATED_AB_CRUNCH -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_CRUNCH
+        else -> ExerciseSegment.EXERCISE_SEGMENT_TYPE_WEIGHTLIFTING
+    }
+
+    /**
+     * Builds strictly non-overlapping, boundary-clamped Health Connect [ExerciseSegment]s with exact
+     * exercise types and per-set repetition counts, guaranteed compatible with [exerciseType].
+     */
+    private fun buildExerciseSegments(
+        summary: WorkoutSummaryPayload,
+        exerciseType: Int,
+        startInstant: Instant,
+        endInstant: Instant
+    ): List<ExerciseSegment> {
+        val startMs = startInstant.toEpochMilli()
+        val endMs = endInstant.toEpochMilli()
+        if (endMs - startMs < 2_000L) return emptyList()
+
+        // Swimming sessions: single pool swim segment matching SWIMMING_POOL
+        if (exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL) {
+            return listOf(
+                ExerciseSegment(
+                    startTime = startInstant,
+                    endTime = endInstant,
+                    segmentType = ExerciseSegment.EXERCISE_SEGMENT_TYPE_SWIMMING_POOL,
+                    repetitions = summary.swimLaps.coerceAtLeast(0)
+                )
+            )
+        }
+
+        // Pure Walking cardio session (no ropes, no sets)
+        if (exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_WALKING) {
+            return listOf(
+                ExerciseSegment(
+                    startTime = startInstant,
+                    endTime = endInstant,
+                    segmentType = ExerciseSegment.EXERCISE_SEGMENT_TYPE_WALKING,
+                    repetitions = 0
+                )
+            )
+        }
+
+        val segments = mutableListOf<ExerciseSegment>()
+        var cursorMs = startMs
+
+        // For HIIT cardio sessions (Cardio + Battle Ropes + optional Core), emit treadmill + ropes segments first
+        if (exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING) {
+            val treadmillSec = (summary.treadmillWarmupSeconds + summary.treadmillMainSeconds).coerceAtLeast(0)
+            if (summary.treadmillCompleted && treadmillSec > 0) {
+                val treadEnd = (cursorMs + treadmillSec * 1_000L).coerceAtMost(endMs - 2_000L)
+                if (treadEnd - cursorMs >= 1_000L) {
+                    segments += ExerciseSegment(
+                        startTime = Instant.ofEpochMilli(cursorMs),
+                        endTime = Instant.ofEpochMilli(treadEnd),
+                        segmentType = ExerciseSegment.EXERCISE_SEGMENT_TYPE_WALKING,
+                        repetitions = 0
+                    )
+                    cursorMs = treadEnd
+                }
+            }
+            if (summary.battleRopesCompleted) {
+                val ropesEnd = if (summary.completedSets.isEmpty()) {
+                    endMs
+                } else {
+                    val firstSetMs = summary.completedSets.minOf { it.completedAtEpochMs } - 35_000L
+                    firstSetMs.coerceIn(cursorMs + 1_000L, endMs - 2_000L)
+                }
+                if (ropesEnd - cursorMs >= 1_000L) {
+                    segments += ExerciseSegment(
+                        startTime = Instant.ofEpochMilli(cursorMs),
+                        endTime = Instant.ofEpochMilli(ropesEnd),
+                        segmentType = ExerciseSegment.EXERCISE_SEGMENT_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING,
+                        repetitions = summary.battleRopesRounds.coerceAtLeast(0)
+                    )
+                    cursorMs = ropesEnd
+                }
+            }
+        }
+
+        // Map every logged strength/core set into its native Health Connect ExerciseSegment with exact reps
+        val sortedSets = summary.completedSets
+            .sortedWith(compareBy<CompletedSetPayload> { it.completedAtEpochMs }.thenBy { it.setNumber })
+        if (sortedSets.isNotEmpty() && endMs - cursorMs >= sortedSets.size * 1_000L) {
+            val availableMs = endMs - cursorMs
+            val minSetTs = sortedSets.minOf { it.completedAtEpochMs }
+            val maxSetTs = sortedSets.maxOf { it.completedAtEpochMs }
+            val isClusteredQuickLog = (maxSetTs - minSetTs) < (sortedSets.size * 5_000L) || maxSetTs > endMs
+
+            if (isClusteredQuickLog) {
+                // Distribute quick-logged or backfilled sets cleanly across the session window
+                val slotMs = (availableMs / sortedSets.size).coerceAtLeast(1_000L)
+                val activeMs = (slotMs * 2L / 3L).coerceIn(1_000L, 45_000L)
+                sortedSets.forEachIndexed { idx, set ->
+                    val segStart = cursorMs + (idx * slotMs)
+                    val segEnd = (segStart + activeMs).coerceAtMost(endMs)
+                    if (segEnd > segStart && segStart >= startMs && segEnd <= endMs) {
+                        segments += ExerciseSegment(
+                            startTime = Instant.ofEpochMilli(segStart),
+                            endTime = Instant.ofEpochMilli(segEnd),
+                            segmentType = segmentTypeForExerciseId(set.exerciseId),
+                            repetitions = set.actualReps.coerceAtLeast(0)
+                        )
+                    }
+                }
+            } else {
+                val defaultSliceMs = (availableMs / sortedSets.size.coerceAtLeast(1)).coerceIn(1_000L, 45_000L)
+                sortedSets.forEachIndexed { idx, set ->
+                    val remainingSets = sortedSets.size - idx
+                    val maxAllowedEnd = endMs - ((remainingSets - 1) * 1_000L)
+                    val targetEnd = set.completedAtEpochMs.coerceIn(cursorMs + 1_000L, maxAllowedEnd)
+                    val segStart = (targetEnd - defaultSliceMs).coerceAtLeast(cursorMs)
+                    val segEnd = targetEnd.coerceAtLeast(segStart + 1_000L).coerceAtMost(maxAllowedEnd)
+                    if (segEnd > segStart && segStart >= startMs && segEnd <= endMs) {
+                        segments += ExerciseSegment(
+                            startTime = Instant.ofEpochMilli(segStart),
+                            endTime = Instant.ofEpochMilli(segEnd),
+                            segmentType = segmentTypeForExerciseId(set.exerciseId),
+                            repetitions = set.actualReps.coerceAtLeast(0)
+                        )
+                        cursorMs = segEnd
+                    }
+                }
+            }
+        }
+
+        return segments
+    }
+
+    private fun buildSwimLaps(
+        summary: WorkoutSummaryPayload,
+        startInstant: Instant,
+        endInstant: Instant
+    ): List<ExerciseLap> {
+        if (summary.mode != WorkoutMode.CARDIO_SWIMMING || summary.swimLaps <= 0) return emptyList()
+        val startMs = startInstant.toEpochMilli()
+        val totalMs = endInstant.toEpochMilli() - startMs
+        val lapCount = summary.swimLaps.coerceAtMost(400)
+        if (totalMs < lapCount * 1_000L) return emptyList()
+        val lapLen = Length.meters(summary.poolLengthMeters.coerceAtLeast(10).toDouble())
+        val stepMs = totalMs / lapCount
+        return (0 until lapCount).map { i ->
+            val lStart = startMs + (i * stepMs)
+            val lEnd = if (i == lapCount - 1) startMs + totalMs else startMs + ((i + 1) * stepMs)
+            ExerciseLap(
+                startTime = Instant.ofEpochMilli(lStart),
+                endTime = Instant.ofEpochMilli(lEnd),
+                length = lapLen
+            )
+        }
+    }
+
+    private fun buildDetailedExerciseNotes(summary: WorkoutSummaryPayload): String = buildString {
+        append("YSK Fitness · ${summary.mode.displayName}")
+        if (summary.splitTag.isNotBlank()) {
+            append(" (${summary.splitTag.replace('_', ' ')})")
+        }
+        if (summary.completedSets.isNotEmpty()) {
+            val grouped = linkedMapOf<String, MutableList<CompletedSetPayload>>()
+            summary.completedSets.forEach { set ->
+                grouped.getOrPut(set.exerciseName) { mutableListOf() }.add(set)
+            }
+            append("\nExercises:")
+            grouped.forEach { (name, sets) ->
+                val sameWeight = sets.map { it.weight }.distinct().size == 1
+                val sameReps = sets.map { it.actualReps }.distinct().size == 1
+                val unit = sets.first().unit
+                val detail = if (sameWeight && sameReps) {
+                    "${sets.size}×${sets.first().actualReps} @ ${unit.format(sets.first().weight)}"
+                } else {
+                    sets.joinToString(", ") { "${it.actualReps}@${it.unit.format(it.weight)}" }
+                }
+                append("\n• $name: $detail")
+            }
+        }
+        if (summary.treadmillCompleted) {
+            append("\n• Incline Treadmill: ${summary.treadmillInclinePercent}% @ ${UnitFormatter.formatSpeedDual(summary.treadmillSpeedKmh)}")
+        }
+        if (summary.battleRopesCompleted) {
+            append("\n• Battle Ropes: ${summary.battleRopesRounds} rounds")
+        }
+        if (summary.swimMeters > 0) {
+            append("\n• Pool Swim: ${summary.swimMeters}m (${summary.swimLaps} × ${summary.poolLengthMeters}m laps)")
         }
     }
 

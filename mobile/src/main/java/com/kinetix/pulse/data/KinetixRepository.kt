@@ -140,7 +140,7 @@ class KinetixRepository(
         setsToAdd: Int,
         splitTag: String = "",
         profile: UserProfile = UserProfile()
-    ) {
+    ): String {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val startOfDayMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -171,12 +171,13 @@ class KinetixRepository(
             startOfDayMs = startOfDayMs,
             nowMs = System.currentTimeMillis()
         )
+        return dailySessionId
     }
 
     suspend fun logBattleRopesCompletedToday(
         config: BattleRopesConfig,
         profile: UserProfile = UserProfile()
-    ) {
+    ): String {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val dailySessionId = "daily_${today}_${WorkoutMode.ONLY_CARDIO.name}"
@@ -188,13 +189,14 @@ class KinetixRepository(
             estimatedKcal = kcal,
             nowMs = System.currentTimeMillis()
         )
+        return dailySessionId
     }
 
     suspend fun resetExerciseCompletedToday(
         exerciseId: String,
         mode: WorkoutMode,
         profile: UserProfile = UserProfile()
-    ) {
+    ): String {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val startOfDayMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -209,22 +211,107 @@ class KinetixRepository(
             kcalPerSet = kcalPerSet,
             startOfDayMs = startOfDayMs
         )
+        return dailySessionId
     }
 
     suspend fun reclassifySessionMode(sessionId: String, newMode: WorkoutMode) {
         dao.updateSessionMode(sessionId, newMode)
     }
 
-    suspend fun updateSetLog(setLogId: Long, actualReps: Int, weight: Double) {
+    suspend fun updateSetLog(setLogId: Long, actualReps: Int, weight: Double): String? {
+        val sessionId = dao.getSetLogById(setLogId)?.sessionId
         dao.updateSetLogValues(setLogId, actualReps, weight)
+        return sessionId
     }
 
-    suspend fun deleteSetLog(setLogId: Long, profile: UserProfile = UserProfile()) {
+    suspend fun deleteSetLog(setLogId: Long, profile: UserProfile = UserProfile()): String? {
+        val sessionId = dao.getSetLogById(setLogId)?.sessionId
         val kcalPerSet = CalorieAndTimerEngine.estimateStrengthSessionCalories(
             totalSets = 1,
             profile = profile
         )
         dao.deleteSetLogAndCleanup(setLogId, kcalPerSet)
+        return sessionId
+    }
+
+    /**
+     * Auto-logs or updates a saved YSK Fitness session (including EVERY logged exercise's native
+     * Health Connect ExerciseSegment, reps, weights, and swim laps) to Google Health Connect.
+     */
+    suspend fun syncSessionToHealthConnect(
+        sessionId: String,
+        healthConnectManager: HealthConnectManager
+    ): Boolean {
+        val session = dao.getSessionById(sessionId) ?: run {
+            // Session was deleted after its last set was undone -> clean up Health Connect record too
+            healthConnectManager.deleteWorkoutBySessionId(sessionId)
+            return false
+        }
+        val logs = dao.getSetLogsForSession(sessionId)
+        // Skip pushing external Fitbit records unless they have YSK-logged exercises to publish
+        if (session.source != SessionSource.YSK_APP && logs.isEmpty()) return false
+        val summary = WorkoutSummaryPayload(
+            sessionId = session.sessionId,
+            mode = session.mode,
+            splitTag = session.splitTag,
+            startedAtEpochMs = session.startedAtEpochMs,
+            finishedAtEpochMs = session.finishedAtEpochMs.coerceAtLeast(session.startedAtEpochMs + 60_000L),
+            durationSeconds = session.durationSeconds.coerceAtLeast(60L),
+            completedSets = logs.map { log ->
+                com.kinetix.pulse.shared.model.CompletedSetPayload(
+                    exerciseId = log.exerciseId,
+                    exerciseName = log.exerciseName,
+                    setNumber = log.setNumber,
+                    targetReps = log.targetReps,
+                    actualReps = log.actualReps,
+                    weight = log.weight,
+                    unit = log.unit,
+                    completedAtEpochMs = log.completedAtEpochMs,
+                    autoDetected = log.autoDetected
+                )
+            },
+            treadmillCompleted = session.treadmillIncluded,
+            treadmillInclinePercent = session.treadmillInclinePercent,
+            treadmillSpeedKmh = session.treadmillSpeedKmh,
+            battleRopesCompleted = session.battleRopesIncluded,
+            battleRopesRounds = session.battleRopesRounds,
+            swimLaps = session.swimLaps,
+            swimMeters = session.swimMeters,
+            swimStrokes = session.swimStrokes,
+            poolLengthMeters = 25,
+            totalSteps = session.totalSteps,
+            avgHeartRateBpm = session.avgHeartRateBpm,
+            maxHeartRateBpm = session.maxHeartRateBpm,
+            totalCaloriesBurned = session.totalCaloriesBurned
+        )
+        val ok = healthConnectManager.writeWorkoutSummary(summary)
+        if (ok && session.source == SessionSource.YSK_APP) {
+            dao.markSessionSyncedToHealthConnect(session.sessionId)
+        }
+        return ok
+    }
+
+    /**
+     * Pushes all recent YSK sessions (last 30 days) with unsynced or detailed logged exercises
+     * up to Google Health Connect so every tracked lift appears with ExerciseSegments & weights.
+     */
+    suspend fun pushRecentExerciseLogsToHealthConnect(
+        healthConnectManager: HealthConnectManager,
+        daysBack: Long = 30L
+    ): Int {
+        if (!healthConnectManager.hasAllPermissions()) return 0
+        val cutoff = System.currentTimeMillis() - (daysBack * 24L * 3600L * 1000L)
+        val recentSessions = dao.getSessionsSinceSnapshot(cutoff)
+        var pushed = 0
+        recentSessions.forEach { session ->
+            val logs = dao.getSetLogsForSession(session.sessionId)
+            val shouldPush = (session.source == SessionSource.YSK_APP && !session.syncedToHealthConnect) ||
+                logs.isNotEmpty()
+            if (shouldPush && syncSessionToHealthConnect(session.sessionId, healthConnectManager)) {
+                pushed++
+            }
+        }
+        return pushed
     }
 
     suspend fun updateSessionDetails(
@@ -421,7 +508,10 @@ class KinetixRepository(
         )
     }
 
-    suspend fun saveCompletedSummary(summary: WorkoutSummaryPayload): WorkoutSessionEntity {
+    suspend fun saveCompletedSummary(
+        summary: WorkoutSummaryPayload,
+        healthConnectManager: HealthConnectManager? = null
+    ): WorkoutSessionEntity {
         val session = WorkoutSessionEntity(
             sessionId = summary.sessionId,
             mode = summary.mode,
@@ -459,13 +549,17 @@ class KinetixRepository(
             )
         }
         dao.persistCompletedWorkout(session, setLogs)
-        // Remove any uncompleted `daily_` checkbox draft for the same date & mode so draft counts/calories never leak!
+        // Remove any uncompleted `daily_` checkbox draft for the same date & mode locally AND in Health Connect
         if (!summary.sessionId.startsWith("daily_")) {
             val sessionDate = Instant.ofEpochMilli(summary.finishedAtEpochMs)
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
             val draftId = "daily_${sessionDate}_${summary.mode.name}"
-            if (dao.getSessionById(draftId) != null) {
+            val draft = dao.getSessionById(draftId)
+            if (draft != null) {
+                if (draft.syncedToHealthConnect) {
+                    healthConnectManager?.deleteWorkoutBySessionId(draftId)
+                }
                 dao.deleteSessionById(draftId)
             }
         }

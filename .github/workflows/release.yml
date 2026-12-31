@@ -45,9 +45,21 @@ jobs:
             echo "::error::DEBUG_KEYSTORE_BASE64 secret is not configured"
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
+          mkdir -p keystore
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > keystore/ci-release.keystore
+          chmod 600 keystore/ci-release.keystore
+          keytool -list -v -keystore keystore/ci-release.keystore -storepass android \
+            | grep -qi "D0:A6:A1:BE:FF:93:44:35:F8:BF:FB:BC:EE:6C:F8:34:53:C2:FB:4B:89:A7:52:3F:0A:A7:98:2C:33:FF:03:C2" || {
+            echo "::error::Decoded keystore SHA-256 fingerprint mismatch"
+            exit 1
+          }
+          cat <<'EOF' > keystore.properties
+          storeFile=keystore/ci-release.keystore
+          storePassword=android
+          keyAlias=androiddebugkey
+          keyPassword=android
+          githubRepo=yusuf-sadur/Kinetix-Fitness-App
+          EOF
 
       - name: Run unit tests and build release APKs
         run: |
@@ -91,3 +103,7 @@ jobs:
               --title "YSK Fitness $TAG" \
               --generate-notes
           fi
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: rm -rf keystore/ci-release.keystore keystore.properties

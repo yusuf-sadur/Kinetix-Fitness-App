@@ -759,7 +759,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "YSK Fitness · Built for Pixel 9 Pro XL & Pixel Watch 4",
+                        text = "YSK Fitness",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     )
